@@ -34,6 +34,7 @@ const SEGMENT_INFO: Record<StatusLineSegmentId, { name: string; description: str
 	cache_read: { name: "Cache read", description: "Cache-read tokens" },
 	cache_write: { name: "Cache write", description: "Cache-write tokens" },
 	cache_hit: { name: "Cache hit", description: "Cache hit ratio" },
+	cache: { name: "Prompt cache", description: "Prompt-cache marker: dim while warm, warning once it went cold" },
 	session_name: { name: "Session title", description: "Session title (hidden on the band composer row)" },
 	usage: { name: "Usage limits", description: "Provider usage-limit windows" },
 	collab: { name: "Collab", description: "Collaboration host/guest participants" },
@@ -85,7 +86,8 @@ function segmentContext(id: StatusLineSegmentId, item: WidgetItem, env: RenderEn
 }
 
 function segmentWidget(id: StatusLineSegmentId): WidgetDef {
-	const info = SEGMENT_INFO[id];
+	// omp may ship segments newer than this table; never let one break the plugin load.
+	const info = SEGMENT_INFO[id] ?? { name: id, description: "omp statusline segment" };
 	return {
 		type: id,
 		name: info.name,
