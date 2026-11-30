@@ -2,11 +2,11 @@
 
 ![A two-line statusliney bar: model, path, git branch and diff stats on line one; context bar, token counts, cache hit rate and cost on line two](docs/social-preview.png)
 
-A fully customizable statusline for [Oh My Pi](https://omp.sh) (`omp`). It replaces the built-in statusline completely, including the startup prepaint, and draws a multi-line bar like ccstatusline. It keeps every built-in segment (28 as of omp 18.18, including the `cache` prompt-cache marker) and adds 25 new widgets.
+A fully customizable statusline for [Oh My Pi](https://omp.sh) (`omp`). It replaces the built-in statusline completely, including the startup prepaint, and draws a multi-line bar like ccstatusline. It keeps every built-in segment (29 as of omp 19.4, including the `cache` prompt-cache marker and the `tree` session-tree position) and adds 25 new widgets.
 
 ## Requirements
 
-- omp `>=18.12.2 <19`
+- omp `>=19.4.0 <20` (statusliney 1.x supports omp `>=18.12.2 <19`)
 - Bun `>=1.3.14` (omp already runs on Bun)
 
 ## Installation
@@ -71,7 +71,11 @@ Run `/statusliney-settings` in the TUI. Each change applies to the live bar righ
 
 You can also edit the JSON by hand; the plugin picks up external edits while omp is running. Set `OMP_STATUSLINEY_CONFIG` to use a different file.
 
-The bar follows omp's theme and symbol preset (all glyphs and colors come from the theme). It also honors your `statusLine.*` preferences (segment options, transparent, session accent, compact thinking level, context line, hook status) and the composer shape.
+The bar follows omp's theme and symbol preset (all glyphs and colors come from the theme). It also honors your `statusLine.*` preferences (segment options, transparent, session accent, compact thinking level, context line, hook status) and the composer shape. Built-in segment widgets are drawn by omp itself, so they look exactly like the built-in bar.
+
+If a layout uses the same built-in widget more than once, every copy uses the options of the first one. omp draws one view per built-in segment.
+
+In terminals that render omp natively (Tern), omp's own bar stays.
 
 ### Widgets
 
