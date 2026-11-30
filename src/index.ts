@@ -1,10 +1,20 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { defaultConfigPath } from "./config";
 import { createFrameRenderer, type FrameRenderer } from "./frame";
+import { shapeAttachment } from "./helpers";
+import { cfgComposerShape, jsx, logger, settings, VERSION } from "./host";
 import { mirrorBuiltinLines } from "./presets";
 import { ConfigStore } from "./store";
-import { canTakeOver, installTakeover, refreshInjection, scrubComposerCache, takeoverState } from "./takeover";
+import {
+	ABOVE_ROLE,
+	canTakeOver,
+	captureStatusLine,
+	installTakeover,
+	realStatusLineSettings,
+	refreshInjection,
+	scrubComposerCache,
+	takeoverState,
+} from "./takeover";
 import { openSettings } from "./ui/settings";
 import type { PluginData } from "./widgets/types";
 
@@ -12,6 +22,12 @@ const WIDGET_KEY = "statusliney";
 
 function isInteractive(ctx: ExtensionContext): boolean {
 	return ctx.hasUI && (ctx.mode === undefined || ctx.mode === "tui");
+}
+
+/** Repaint every plugin row (the ticker, async widget results, config edits). */
+function bump(): void {
+	const { tick } = takeoverState();
+	tick.set(tick.peek() + 1);
 }
 
 export default function statusliney(pi: ExtensionAPI): void {
@@ -32,11 +48,14 @@ function setup(pi: ExtensionAPI): void {
 		exec: (command, args, options) => pi.exec(command, args, options),
 		getConfig: () => store.get(),
 	};
-	const supported = canTakeOver();
-	const renderer: FrameRenderer = createFrameRenderer(store, data);
-	// Extension factories are rebound to every subagent session; only the first load
-	// installs the renderer here. The main interactive session claims it in `attach`.
-	if (supported && !takeoverState().renderer) installTakeover(renderer);
+	const renderer: FrameRenderer = createFrameRenderer(store, data, {
+		attachment: () => {
+			const shape = cfgComposerShape.get(settings);
+			return shapeAttachment(shape) ?? takeoverState().attachments.get(shape);
+		},
+		realSettings: realStatusLineSettings,
+		requestRender: bump,
+	});
 
 	let ticker: NodeJS.Timeout | undefined;
 	let tickerMs = 0;
@@ -50,7 +69,7 @@ function setup(pi: ExtensionAPI): void {
 		if (ticker && tickerMs === ms) return;
 		stopTicker();
 		tickerMs = ms;
-		ticker = setInterval(renderer.requestRender, ms);
+		ticker = setInterval(bump, ms);
 		ticker.unref?.();
 	};
 
@@ -60,12 +79,13 @@ function setup(pi: ExtensionAPI): void {
 		for (const warning of store.takeWarnings()) notify(warning);
 	};
 
+	let attached = false;
 	store.onChange(() => {
 		flushWarnings();
-		if (!supported) return;
+		if (!attached) return;
 		refreshInjection();
 		if (ticker) startTicker();
-		renderer.requestRender();
+		bump();
 	});
 
 	let warnedUnsupported = false;
@@ -74,28 +94,23 @@ function setup(pi: ExtensionAPI): void {
 		data.sessionManager = ctx.sessionManager;
 		if (!isInteractive(ctx)) return;
 		notify = message => ctx.ui.notify(message, "warning");
-		if (!supported) {
+		if (!canTakeOver()) {
 			if (!warnedUnsupported) {
 				warnedUnsupported = true;
 				notify(`statusliney: unsupported omp internals (${VERSION}); built-in statusline kept`);
 			}
 			return;
 		}
+		// Every factory binding builds a renderer; the main interactive session's attach claims the bar.
+		installTakeover(renderer, store);
+		attached = true;
 		takeoverState().notify = notify;
-		if (takeoverState().renderer !== renderer) {
-			installTakeover(renderer);
-			refreshInjection();
-		}
-		ctx.ui.setWidget(
-			WIDGET_KEY,
-			tui => {
-				takeoverState().tui = tui;
-				return { render: (width: number) => renderer.aboveLines(width), invalidate() {} };
-			},
-			{ placement: "aboveEditor" },
-		);
+		captureStatusLine(ctx.ui);
+		refreshInjection();
+		ctx.ui.setWidget(WIDGET_KEY, () => jsx("col", { role: ABOVE_ROLE }), { placement: "aboveEditor" });
 		flushWarnings();
 		startTicker();
+		bump();
 	};
 
 	pi.on("session_start", (_event, ctx) => attach(ctx));
@@ -115,7 +130,7 @@ function setup(pi: ExtensionAPI): void {
 	pi.registerCommand("statusliney-settings", {
 		description: "Configure the statusliney statusline (live preview, auto-saved)",
 		handler: async (_args, ctx) => {
-			if (!isInteractive(ctx)) {
+			if (!isInteractive(ctx) || !attached) {
 				ctx.ui.notify("statusliney-settings needs the interactive TUI", "warning");
 				return;
 			}
