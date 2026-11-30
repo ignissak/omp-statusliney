@@ -1,5 +1,4 @@
-import { truncateToWidth } from "@oh-my-pi/pi-tui";
-import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import { getProjectDir, logger, truncate } from "../host";
 import type { RenderEnv, WidgetDef } from "./types";
 
 interface CommandEntry {
@@ -49,7 +48,7 @@ function runCommand(env: RenderEnv, command: string, timeout: number, cacheMs: n
 			});
 	}
 	if (entry.value === undefined) return undefined;
-	return maxWidth > 0 ? truncateToWidth(entry.value, maxWidth) : entry.value;
+	return maxWidth > 0 ? truncate(entry.value, maxWidth) : entry.value;
 }
 
 export const CUSTOM_WIDGETS: readonly WidgetDef[] = [
@@ -135,7 +134,7 @@ export const LAYOUT_WIDGETS: readonly WidgetDef[] = [
 		render: () => "",
 		renderFlex(_item, env, width) {
 			if (env.surface === "free") return " ".repeat(width);
-			return `\x1b[49m${env.theme.fg("border", env.theme.boxRound.horizontal.repeat(width))}`;
+			return `\x1b[49m${env.theme.fg("border", env.theme.symbols.box.horizontal.repeat(width))}`;
 		},
 	},
 ];

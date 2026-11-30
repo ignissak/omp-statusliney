@@ -1,6 +1,5 @@
-import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgGitEnabled } from "@oh-my-pi/pi-coding-agent/modes/settings";
-import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import * as path from "node:path";
+import { cfgGitEnabled, getProjectDir, logger, settings } from "../host";
 import type { RenderEnv, WidgetDef } from "./types";
 
 interface GitExtras {
@@ -69,7 +68,8 @@ async function fetchExtras(env: RenderEnv, cwd: string): Promise<GitExtras | und
 
 /** Cached git extras for the active repo; refreshes in the background when stale. */
 function gitExtras(env: RenderEnv): GitExtras | undefined {
-	const cwd = env.ctx.activeRepo?.repoRoot ?? getProjectDir();
+	const root = env.facts.activeRepoRoot;
+	const cwd = root ? path.resolve(getProjectDir(), root) : getProjectDir();
 	let entry = cache.get(cwd);
 	if (!entry) {
 		entry = { fetchedAt: 0, inFlight: false };
@@ -94,7 +94,7 @@ function gitExtras(env: RenderEnv): GitExtras | undefined {
 }
 
 function gitAvailable(env: RenderEnv): boolean {
-	return cfgGitEnabled.get(settings) && env.ctx.git.branch !== null;
+	return cfgGitEnabled.get(settings) && (env.facts.git?.branch ?? null) !== null;
 }
 
 export const GIT_WIDGETS: readonly WidgetDef[] = [
@@ -109,7 +109,7 @@ export const GIT_WIDGETS: readonly WidgetDef[] = [
 			if (!gitAvailable(env)) return null;
 			const extras = gitExtras(env);
 			if (!extras?.hasUpstream || (extras.ahead === 0 && extras.behind === 0)) return null;
-			const ascii = env.theme.getSymbolPreset() === "ascii";
+			const ascii = env.theme.symbols.preset === "ascii";
 			const parts: string[] = [];
 			if (extras.ahead > 0) parts.push(`${ascii ? "^" : "↑"}${extras.ahead}`);
 			if (extras.behind > 0) parts.push(`${ascii ? "v" : "↓"}${extras.behind}`);
@@ -126,7 +126,7 @@ export const GIT_WIDGETS: readonly WidgetDef[] = [
 		render(_item, env) {
 			if (!gitAvailable(env)) return null;
 			const sha = gitExtras(env)?.sha;
-			return sha ? env.theme.fg("muted", `${env.theme.icon.git} ${sha.slice(0, 7)}`) : null;
+			return sha ? env.theme.fg("muted", `${env.theme.symbols.icon("git")} ${sha.slice(0, 7)}`) : null;
 		},
 	},
 	{
@@ -153,7 +153,7 @@ export const GIT_WIDGETS: readonly WidgetDef[] = [
 		render(_item, env) {
 			if (!gitAvailable(env)) return null;
 			const stash = gitExtras(env)?.stash ?? 0;
-			return stash > 0 ? env.theme.fg("muted", `${env.theme.icon.pin} ${stash}`) : null;
+			return stash > 0 ? env.theme.fg("muted", `${env.theme.symbols.icon("pin")} ${stash}`) : null;
 		},
 	},
 	{
@@ -165,12 +165,12 @@ export const GIT_WIDGETS: readonly WidgetDef[] = [
 		options: [],
 		render(_item, env) {
 			if (!gitAvailable(env)) return null;
-			const status = env.ctx.git.status;
+			const status = env.facts.git?.status;
 			if (!status) return null;
 			const clean = status.staged === 0 && status.unstaged === 0 && status.untracked === 0;
 			return clean
-				? env.theme.fg("statusLineGitClean", env.theme.status.success)
-				: env.theme.fg("statusLineGitDirty", env.theme.status.warning);
+				? env.theme.fg("statusLineGitClean", env.theme.symbols.symbol("status.success"))
+				: env.theme.fg("statusLineGitDirty", env.theme.symbols.symbol("status.warning"));
 		},
 	},
 ];

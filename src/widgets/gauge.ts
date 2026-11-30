@@ -1,9 +1,13 @@
-import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type StatusLineHostSession, statusLineHost } from "@oh-my-pi/pi-coding-agent/modes/status-line-host";
-import type { ContextLineMode, SegmentContext } from "@oh-my-pi/pi-tui/status-line";
-import type { CompactionBoundaries } from "@oh-my-pi/pi-tui/status-line/context-usage";
-import { getSessionAccentAnsi, getSessionAccentHex, theme } from "@oh-my-pi/pi-tui/theme";
-import { adjustHsv, formatNumber } from "@oh-my-pi/pi-utils";
+import {
+	adjustHsv,
+	type ContextLineMode,
+	fgSgr,
+	formatNumber,
+	type PaintContext,
+	type StatusFacts,
+} from "../host";
+import { accentSgr } from "../segs";
+import type { RenderEnv } from "./types";
 
 export function formatEmbeddedContextPercent(percent: number): string {
 	return `${percent > 0 && percent < 1 ? percent.toFixed(1) : Math.round(percent)}%`;
@@ -15,49 +19,42 @@ export function embeddedContextGaugeMinWidth(percent: number | null, contextWind
 	return percentWidth + formatNumber(contextWindow).length + 2;
 }
 
-let boundariesMemo:
-	| { contextWindow: number; modelRef: unknown; revision: number; boundaries: CompactionBoundaries | null }
-	| undefined;
-let dimmedAccentMemo: { sourceHex: string; hex: string } | undefined;
+/** Seed of the session accent the gauge lights in; undefined when the accent is off or the session unnamed. */
+export function accentTitle(env: RenderEnv): string | undefined {
+	return env.builtin.sessionAccent ? env.facts.sessionName || undefined : undefined;
+}
 
-function compactionBoundaries(ctx: SegmentContext): CompactionBoundaries | null {
-	const session = ctx.session;
-	const model = session.state?.model ?? session.model;
-	const revision = settings.revision;
-	const memo = boundariesMemo;
-	if (memo && memo.contextWindow === ctx.contextWindow && memo.modelRef === model && memo.revision === revision) {
-		return memo.boundaries;
-	}
-	let boundaries: CompactionBoundaries | null;
-	try {
-		// The live statusline session is the host's AgentSession, a structural superset of StatusLineHostSession.
-		boundaries = statusLineHost.computeCompactionBoundaries(session as StatusLineHostSession, ctx.contextWindow, model);
-	} catch {
-		boundaries = null;
-	}
-	boundariesMemo = { contextWindow: ctx.contextWindow, modelRef: model, revision, boundaries };
-	return boundaries;
+const TRUECOLOR_FG = /^\x1b\[38;2;(\d+);(\d+);(\d+)m$/;
+
+/** `#rrggbb` of a truecolor foreground SGR; undefined for palette colors. */
+function sgrHex(sgr: string): string | undefined {
+	const match = TRUECOLOR_FG.exec(sgr);
+	if (!match) return undefined;
+	return `#${match
+		.slice(1, 4)
+		.map(channel => Number(channel).toString(16).padStart(2, "0"))
+		.join("")}`;
 }
 
 /**
- * The context-reactive gauge line, ported from the built-in statusline's
- * `#buildContextGaugeFill`: `off` draws a solid accent rule, `percentage` the
- * used share, `annotated` adds compaction markers, `embedded` adds the
- * percent/window labels when `embed` is set.
+ * The context-reactive gauge line, as omp's top chrome draws it: `off` draws a
+ * solid accent rule, `percentage` the used share, `annotated` adds compaction
+ * markers, `embedded` adds the percent/window labels when `embed` is set.
  */
 export function renderContextGauge(
+	cx: PaintContext,
 	gapWidth: number,
-	ctx: SegmentContext,
+	facts: StatusFacts,
 	mode: ContextLineMode,
 	embed: boolean,
-	sessionAccent: boolean,
+	title: string | undefined,
 ): string {
-	const sessionName = sessionAccent ? ctx.session.sessionManager?.getSessionName() : undefined;
-	const accentHex = sessionName ? getSessionAccentHex(sessionName, theme.sessionAccentInputs) : undefined;
-	const usedColor = getSessionAccentAnsi(accentHex) ?? theme.getFgAnsi("borderAccent");
-	const horizontal = theme.boxRound.horizontal;
-	const pct = ctx.contextPercent;
-	if (mode === "off" || (pct === null && ctx.contextWindow <= 0)) {
+	const { theme } = cx;
+	const usedColor = accentSgr(cx, title);
+	const horizontal = theme.symbols.box.horizontal;
+	const pct = facts.context.percent;
+	const contextWindow = facts.context.window;
+	if (mode === "off" || (pct === null && contextWindow <= 0)) {
 		return `\x1b[49m${usedColor}${horizontal.repeat(gapWidth)}\x1b[39m`;
 	}
 
@@ -68,36 +65,29 @@ export function renderContextGauge(
 	let windowStart = -1;
 	let scaleWidth = gapWidth;
 	const percentOverflow = pct !== null && pct > 100;
-	if (embed) {
-		const candidatePercent = pct === null ? "" : formatEmbeddedContextPercent(percentOverflow ? pct : clampedPct);
-		const candidateWindow = formatNumber(ctx.contextWindow);
-		if (gapWidth >= embeddedContextGaugeMinWidth(pct, ctx.contextWindow)) {
-			percentLabel = candidatePercent;
-			windowLabel = candidateWindow;
-			if (percentOverflow) {
-				percentStart = gapWidth - percentLabel.length;
-				windowStart = percentStart - 1 - windowLabel.length;
-			} else {
-				windowStart = gapWidth - windowLabel.length - 1;
-			}
-			scaleWidth = windowStart;
+	if (embed && gapWidth >= embeddedContextGaugeMinWidth(pct, contextWindow)) {
+		percentLabel = pct === null ? "" : formatEmbeddedContextPercent(percentOverflow ? pct : clampedPct);
+		windowLabel = formatNumber(contextWindow);
+		if (percentOverflow) {
+			percentStart = gapWidth - percentLabel.length;
+			windowStart = percentStart - 1 - windowLabel.length;
+		} else {
+			windowStart = gapWidth - windowLabel.length - 1;
 		}
+		scaleWidth = windowStart;
 	}
 
 	const usedCount = Math.min(scaleWidth, Math.max(1, Math.round((clampedPct / 100) * scaleWidth)));
-	const unusedColor = theme.getFgAnsi("border");
+	const unusedColor = theme.fgSgr("border");
 
 	let speculationIdx = -1;
 	let thresholdIdx = -1;
-	if ((mode === "annotated" || mode === "embedded") && ctx.autoCompactEnabled && gapWidth >= 8) {
-		const boundaries = compactionBoundaries(ctx);
-		if (boundaries) {
-			const cellFor = (percent: number) =>
-				Math.min(scaleWidth - 1, Math.max(0, Math.round((percent / 100) * scaleWidth)));
-			thresholdIdx = cellFor(boundaries.thresholdPercent);
-			if (boundaries.speculationPercent !== null) speculationIdx = cellFor(boundaries.speculationPercent);
-			if (speculationIdx === thresholdIdx) speculationIdx = -1;
-		}
+	const boundaries = facts.compaction;
+	if ((mode === "annotated" || mode === "embedded") && facts.autoCompact && boundaries && gapWidth >= 8) {
+		const cellFor = (percent: number) => Math.min(scaleWidth - 1, Math.max(0, Math.round((percent / 100) * scaleWidth)));
+		thresholdIdx = cellFor(boundaries.thresholdPercent);
+		if (boundaries.speculationPercent !== null) speculationIdx = cellFor(boundaries.speculationPercent);
+		if (speculationIdx === thresholdIdx) speculationIdx = -1;
 	}
 
 	if (percentLabel && percentStart < 0) {
@@ -122,17 +112,12 @@ export function renderContextGauge(
 		}
 	}
 
-	const speculationGlyph = theme.symbol("context.speculation");
-	const thresholdGlyph = theme.symbol("context.compaction");
-	const speculationColor = theme.getFgAnsi("muted");
-	const overflowColor = theme.getFgAnsi("error");
-	const rawAccentHex = accentHex ?? theme.getColorHex("borderAccent");
-	let dimmedAccent = dimmedAccentMemo;
-	if (dimmedAccent?.sourceHex !== rawAccentHex) {
-		dimmedAccent = { sourceHex: rawAccentHex, hex: adjustHsv(rawAccentHex, { s: 0.7, v: 0.75 }) };
-		dimmedAccentMemo = dimmedAccent;
-	}
-	const thresholdColor = getSessionAccentAnsi(dimmedAccent.hex) ?? usedColor;
+	const speculationGlyph = theme.symbols.symbol("context.speculation");
+	const thresholdGlyph = theme.symbols.symbol("context.compaction");
+	const speculationColor = theme.fgSgr("muted");
+	const overflowColor = theme.fgSgr("error");
+	const litHex = title ? sgrHex(usedColor) : theme.hex("borderAccent");
+	const thresholdColor = litHex ? fgSgr(adjustHsv(litHex, { s: 0.7, v: 0.75 }), theme.depth) : usedColor;
 
 	const percentEnd = percentStart >= 0 ? percentStart + percentLabel.length : -1;
 	const windowEnd = windowStart >= 0 ? windowStart + windowLabel.length : -1;

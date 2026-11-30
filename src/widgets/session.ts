@@ -1,4 +1,4 @@
-import { formatDuration, isRecord } from "@oh-my-pi/pi-utils";
+import { formatDuration, isRecord } from "../host";
 import type { RenderEnv, WidgetDef } from "./types";
 
 interface BranchCounts {
@@ -37,9 +37,9 @@ export const SESSION_WIDGETS: readonly WidgetDef[] = [
 		kind: "content",
 		options: [],
 		render(_item, env) {
-			const cost = env.ctx.usageStats.cost;
-			if (env.ctx.activeMs < 60_000 || cost === 0) return null;
-			return env.theme.fg("statusLineCost", `$${(cost / (env.ctx.activeMs / 3_600_000)).toFixed(2)}/h`);
+			const cost = env.facts.usage.cost;
+			if (env.facts.activeMs < 60_000 || cost === 0) return null;
+			return env.theme.fg("statusLineCost", `$${(cost / (env.facts.activeMs / 3_600_000)).toFixed(2)}/h`);
 		},
 	},
 	{
@@ -63,7 +63,7 @@ export const SESSION_WIDGETS: readonly WidgetDef[] = [
 		options: [],
 		render(_item, env) {
 			const compactions = branchCounts(env)?.compactions ?? 0;
-			return compactions > 0 ? env.theme.fg("muted", `${env.theme.icon.rewind} ${compactions}`) : null;
+			return compactions > 0 ? env.theme.fg("muted", `${env.theme.symbols.icon("rewind")} ${compactions}`) : null;
 		},
 	},
 	{
@@ -77,7 +77,7 @@ export const SESSION_WIDGETS: readonly WidgetDef[] = [
 			const timestamp = env.data.sessionManager?.getHeader()?.timestamp;
 			const start = timestamp ? Date.parse(timestamp) : Number.NaN;
 			if (Number.isNaN(start)) return null;
-			return env.theme.fg("muted", `${env.theme.icon.time} ${formatDuration(Math.max(0, Date.now() - start))}`);
+			return env.theme.fg("muted", `${env.theme.symbols.icon("time")} ${formatDuration(Math.max(0, Date.now() - start))}`);
 		},
 	},
 	{
@@ -89,7 +89,7 @@ export const SESSION_WIDGETS: readonly WidgetDef[] = [
 		options: [{ key: "showLast", label: "Show last tool", kind: "bool", default: true }],
 		render(item, env) {
 			const { running, last } = env.data.tools;
-			if (running) return env.theme.fg("accent", `${env.theme.status.running} ${running}`);
+			if (running) return env.theme.fg("accent", `${env.theme.symbols.symbol("status.running")} ${running}`);
 			if (last && item.options?.showLast !== false) return env.theme.fg("dim", last);
 			return null;
 		},

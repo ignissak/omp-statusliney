@@ -1,14 +1,15 @@
 import type { ExecOptions, ExecResult, ReadonlySessionManager } from "@oh-my-pi/pi-coding-agent";
+import type { OptionValue, StatuslineyConfig, WidgetItem } from "../config";
 import type {
 	ContextLineMode,
-	SegmentContext,
-	StatusLineComponent,
+	PaintContext,
+	StatusFacts,
 	StatusLinePreset,
 	StatusLineSegmentOptions,
 	StatusLineSeparatorStyle,
-} from "@oh-my-pi/pi-tui/status-line";
-import type { Theme } from "@oh-my-pi/pi-tui/theme";
-import type { OptionValue, StatuslineyConfig, WidgetItem } from "../config";
+	Theme,
+	UiNode,
+} from "../host";
 
 export type WidgetCategory = "omp" | "git" | "context" | "session" | "environment" | "custom" | "layout";
 
@@ -25,7 +26,7 @@ export interface OptionDef {
 	default: OptionValue | "inherit";
 }
 
-/** The user's built-in `statusLine.*` display decisions, merged like `#computeEffectiveSettings`. */
+/** The user's built-in `statusLine.*` display decisions, merged over their preset. */
 export interface BuiltinPrefs {
 	preset: StatusLinePreset;
 	separator: StatusLineSeparatorStyle;
@@ -46,8 +47,11 @@ export interface PluginData {
 }
 
 export interface RenderEnv {
-	ctx: SegmentContext;
-	component: StatusLineComponent;
+	/** The paint in progress (theme, clock, hyperlinks); built-in segments paint through it. */
+	cx: PaintContext;
+	facts: StatusFacts;
+	/** omp's visible built-in segment nodes by segment id. */
+	segs: ReadonlyMap<string, UiNode>;
 	theme: Theme;
 	width: number;
 	surface: Surface;

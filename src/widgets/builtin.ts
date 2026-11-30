@@ -1,14 +1,13 @@
+import type { WidgetItem } from "../config";
 import {
-	ALL_SEGMENT_IDS,
+	CONTEXT_LINE_MODE_VALUES,
 	type ContextLineMode,
-	renderSegment,
-	type SegmentContext,
+	STATUS_LINE_SEGMENT_IDS,
 	type StatusLineSegmentId,
-	type StatusLineSegmentOptions,
-} from "@oh-my-pi/pi-tui/status-line";
-import { CONTEXT_LINE_MODE_VALUES } from "@oh-my-pi/pi-tui/status-line/schema";
-import type { OptionValue, WidgetItem } from "../config";
-import { embeddedContextGaugeMinWidth, renderContextGauge } from "./gauge";
+	type UiNode,
+} from "../host";
+import { paintSeg } from "../segs";
+import { accentTitle, embeddedContextGaugeMinWidth, renderContextGauge } from "./gauge";
 import type { OptionDef, RenderEnv, WidgetDef } from "./types";
 
 const SEGMENT_INFO: Record<StatusLineSegmentId, { name: string; description: string }> = {
@@ -40,11 +39,13 @@ const SEGMENT_INFO: Record<StatusLineSegmentId, { name: string; description: str
 	collab: { name: "Collab", description: "Collaboration host/guest participants" },
 	stream: { name: "Stream", description: "Live stream viewer count" },
 	vim: { name: "Vim mode", description: "Modal editing state" },
+	tree: { name: "Session tree", description: "Position after a rewind or on a forked branch" },
 };
 
 const boolOption = (key: string, label: string): OptionDef => ({ key, label, kind: "bool", default: "inherit" });
 
-const SEGMENT_OPTIONS: Partial<Record<StatusLineSegmentId, readonly OptionDef[]>> = {
+/** Options a built-in segment item may override; they reach omp as `statusLine.segmentOptions`. */
+export const SEGMENT_OPTIONS: Partial<Record<StatusLineSegmentId, readonly OptionDef[]>> = {
 	pi: [boolOption("showProfile", "Show profile")],
 	model: [boolOption("showThinkingLevel", "Show thinking level")],
 	path: [
@@ -66,23 +67,14 @@ const SEGMENT_OPTIONS: Partial<Record<StatusLineSegmentId, readonly OptionDef[]>
 
 export const CONTEXT_SEGMENTS: Readonly<Record<string, true>> = { context_pct: true, context_total: true };
 
-/** Built-in segment options merged with this item's overrides for its segment key. */
-function segmentOptionsFor(id: StatusLineSegmentId, item: WidgetItem, env: RenderEnv): StatusLineSegmentOptions {
-	const base = env.builtin.segmentOptions;
-	const overrides = item.options;
-	if (!overrides || !(id in SEGMENT_OPTIONS)) return base;
-	const current: Record<string, OptionValue> = { ...(base[id as keyof StatusLineSegmentOptions] ?? {}) };
-	Object.assign(current, overrides);
-	return { ...base, [id]: current };
+/** Whether `type` names an omp status-line segment. */
+export function isSegmentId(type: string): type is StatusLineSegmentId {
+	return (STATUS_LINE_SEGMENT_IDS as readonly string[]).includes(type);
 }
 
-function segmentContext(id: StatusLineSegmentId, item: WidgetItem, env: RenderEnv): SegmentContext {
-	return {
-		...env.ctx,
-		options: segmentOptionsFor(id, item, env),
-		compactThinkingLevel: env.builtin.compactThinkingLevel,
-		sessionAccent: env.builtin.sessionAccent,
-	};
+/** omp's seg for `id`; running subagents show as omp's badge instead of their segment. */
+function segFor(id: StatusLineSegmentId, env: RenderEnv): UiNode | undefined {
+	return env.segs.get(id) ?? (id === "subagents" ? env.segs.get("subagent-badge") : undefined);
 }
 
 function segmentWidget(id: StatusLineSegmentId): WidgetDef {
@@ -96,20 +88,16 @@ function segmentWidget(id: StatusLineSegmentId): WidgetDef {
 		kind: "content",
 		options: SEGMENT_OPTIONS[id] ?? [],
 		elastic: id === "path" ? "path" : id === "session_name" ? "title" : undefined,
-		render(item, env) {
+		render(_item, env) {
 			if (id === "session_name" && env.surface === "band") return null;
-			const rendered = renderSegment(id, segmentContext(id, item, env));
-			return rendered.visible ? rendered.content : null;
+			const seg = segFor(id, env);
+			return seg ? paintSeg(env.cx, seg, env.width) || null : null;
 		},
 		reshrink:
 			id === "path"
-				? (item, env, maxLength) => {
-						const ctx = segmentContext(id, item, env);
-						const rendered = renderSegment("path", {
-							...ctx,
-							options: { ...ctx.options, path: { ...ctx.options.path, maxLength } },
-						});
-						return rendered.visible && rendered.content ? rendered.content : null;
+				? (_item, env, maxLength) => {
+						const seg = segFor(id, env);
+						return seg ? paintSeg(env.cx, seg, maxLength) || null : null;
 					}
 				: undefined,
 	};
@@ -123,8 +111,8 @@ const jobsWidget: WidgetDef = {
 	kind: "content",
 	options: [],
 	render(_item, env) {
-		const count = env.component.runningBackgroundJobCount();
-		return count > 0 ? env.theme.fg("statusLineSubagents", `${env.theme.icon.job} ${count}`) : null;
+		const count = env.facts.jobs;
+		return count > 0 ? env.theme.fg("statusLineSubagents", `${env.theme.symbols.icon("job")} ${count}`) : null;
 	},
 };
 
@@ -159,11 +147,11 @@ export const contextGaugeWidget: WidgetDef = {
 		if (!gaugeDraws(item, env)) return " ".repeat(width);
 		const mode = gaugeMode(item, env);
 		const embed = env.embedContext === true && mode === "embedded";
-		return renderContextGauge(width, env.ctx, mode, embed, env.builtin.sessionAccent);
+		return renderContextGauge(env.cx, width, env.facts, mode, embed, accentTitle(env));
 	},
 	minFlexWidth(item, env) {
 		if (!gaugeDraws(item, env) || env.embedContext !== true || gaugeMode(item, env) !== "embedded") return 1;
-		return embeddedContextGaugeMinWidth(env.ctx.contextPercent, env.ctx.contextWindow);
+		return embeddedContextGaugeMinWidth(env.facts.context.percent, env.facts.context.window);
 	},
 };
 
@@ -173,7 +161,7 @@ export function embedsContext(item: WidgetItem, env: RenderEnv): boolean {
 }
 
 export const BUILTIN_WIDGETS: readonly WidgetDef[] = [
-	...ALL_SEGMENT_IDS.map(segmentWidget),
+	...STATUS_LINE_SEGMENT_IDS.map(segmentWidget),
 	jobsWidget,
 	contextGaugeWidget,
 ];
