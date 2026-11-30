@@ -7,6 +7,7 @@ import { mirrorBuiltinLines } from "./presets";
 import { ConfigStore } from "./store";
 import {
 	ABOVE_ROLE,
+	BELOW_ROLE,
 	canTakeOver,
 	captureStatusLine,
 	installTakeover,
@@ -107,7 +108,8 @@ function setup(pi: ExtensionAPI): void {
 		takeoverState().notify = notify;
 		captureStatusLine(ctx.ui);
 		refreshInjection();
-		ctx.ui.setWidget(WIDGET_KEY, () => jsx("col", { role: ABOVE_ROLE }), { placement: "aboveEditor" });
+		ctx.ui.setWidget(`${WIDGET_KEY}-above`, () => jsx("col", { role: ABOVE_ROLE }), { placement: "aboveEditor" });
+		ctx.ui.setWidget(`${WIDGET_KEY}-below`, () => jsx("col", { role: BELOW_ROLE }), { placement: "belowEditor" });
 		flushWarnings();
 		startTicker();
 		bump();

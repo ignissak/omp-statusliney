@@ -103,3 +103,25 @@ describe("InputControl", () => {
 		expect(result).toBeUndefined();
 	});
 });
+
+describe("typing", () => {
+	test("capitals and symbols reach text fields", () => {
+		let submitted: string | undefined;
+		const input = new InputControl("", value => {
+			submitted = value;
+		});
+		for (const k of [{ id: "shift+h", text: "H" }, { id: "+", text: "+" }, { id: "shift+space", text: " " }]) input.handle(k);
+		input.handle({ id: "enter" });
+		expect(submitted).toBe("H+ ");
+	});
+
+	test("control chords type nothing", () => {
+		let submitted: string | undefined;
+		const input = new InputControl("", value => {
+			submitted = value;
+		});
+		input.handle({ id: "ctrl+a" });
+		input.handle({ id: "enter" });
+		expect(submitted).toBe("");
+	});
+});

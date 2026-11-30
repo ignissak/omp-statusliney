@@ -4,15 +4,28 @@ import { normalizeConfig, type StatuslineyConfig } from "../src/config";
 import { createFrameRenderer } from "../src/frame";
 import {
 	type Block,
+	createRoot,
+	currentTheme,
 	defineRolePainter,
+	EMPTY_BLOCK,
 	jsx,
 	type Painter,
+	renderBlock,
+	type SessionStatusLine,
 	STATUS_LINE_PRESETS,
 	StartupCache,
+	staticEnvironment,
 	type UiNode,
 } from "../src/host";
-import { guardedPaint, injectedSettings, installTakeover, requiredSegments, takeoverState } from "../src/takeover";
-import { withPaint } from "./support";
+import {
+	BELOW_ROLE,
+	guardedPaint,
+	injectedSettings,
+	installTakeover,
+	requiredSegments,
+	takeoverState,
+} from "../src/takeover";
+import { facts, withPaint } from "./support";
 
 function config(types: string[]): StatuslineyConfig {
 	return normalizeConfig({ lines: [types.map(type => ({ id: type, type }))] }, () => []).config;
@@ -67,7 +80,7 @@ describe("injected settings", () => {
 });
 
 describe("renderer failures never escape into the TUI", () => {
-	test("three failing paints restore omp's painter", () => {
+	test("three failing paints restore omp's painter once the paint is over", async () => {
 		const original: Painter = () => ORIGINAL;
 		const node = jsx("col", { role: "statusliney.test-guard" }) as UiNode;
 		let calls = 0;
@@ -79,9 +92,14 @@ describe("renderer failures never escape into the TUI", () => {
 		withPaint(10, cx => {
 			expect(guardedPaint(original, boom, node, cx).rows).toEqual([]);
 			expect(guardedPaint(original, boom, node, cx).rows).toEqual([]);
-			expect(state.disabled()).toBe(false);
 			guardedPaint(original, boom, node, cx);
-			expect(state.disabled()).toBe(true);
+			// Painters never write reactive state: the switch waits for the paint to end.
+			expect(state.disabled.peek()).toBe(false);
+			expect(guardedPaint(original, boom, node, cx)).toBe(EMPTY_BLOCK);
+		});
+		await Promise.resolve();
+		expect(state.disabled.peek()).toBe(true);
+		withPaint(10, cx => {
 			expect(guardedPaint(original, boom, node, cx)).toBe(ORIGINAL);
 		});
 		expect(calls).toBe(3);
@@ -110,5 +128,34 @@ describe("startup prepaint", () => {
 		expect(written).toEqual([
 			{ preset: "custom", leftSegments: [], rightSegments: [], showHookStatus: false },
 		]);
+	});
+});
+
+describe("late capture", () => {
+	test("the plugin's rows under the composer appear once the live status line is captured", () => {
+		const state = takeoverState();
+		const env = staticEnvironment(currentTheme());
+		const below = createRoot(() => jsx("col", { role: BELOW_ROLE }) as UiNode);
+		state.statusLine = undefined;
+		expect(renderBlock(below, 40, { env }).rows).toEqual([]);
+		state.statusLine = { facts: () => facts({ hooks: ["HOOK"] }) } as unknown as SessionStatusLine; // painters read facts only
+		try {
+			state.tick.set(state.tick.peek() + 1);
+			expect(renderBlock(below, 40, { env }).rows.map(row => Bun.stripANSI(row))).toEqual(["HOOK"]);
+		} finally {
+			state.statusLine = undefined;
+		}
+	});
+
+	test("omp's panel draws nothing while the plugin draws the rows below", () => {
+		const state = takeoverState();
+		const placement = { bar: "full", gap: false, autocomplete: false };
+		const panel = jsx("col", { role: "omp.status.panel", term: { placement } }) as UiNode;
+		state.statusLine = { facts: () => facts({ hooks: ["HOOK"] }) } as unknown as SessionStatusLine; // painters read facts only
+		try {
+			expect(withPaint(40, cx => cx.paint(panel, 40).rows)).toEqual([]);
+		} finally {
+			state.statusLine = undefined;
+		}
 	});
 });
