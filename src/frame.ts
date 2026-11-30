@@ -89,7 +89,7 @@ function lineStyle(config: StatuslineyConfig, env: RenderEnv): LayoutStyle {
 function styleContent(item: WidgetItem, raw: string, env: RenderEnv): string {
 	const { theme } = env;
 	let text = item.color ? theme.fg(item.color, Bun.stripANSI(raw)) : raw;
-	if (item.bold) text = theme.style("bold", text);
+	if (item.bold) text = theme.style("strong", text);
 	if (item.label) text = (item.color ? theme.fg(item.color, item.label) : item.label) + text;
 	return text;
 }

@@ -82,3 +82,12 @@ describe("narrow terminals", () => {
 		});
 	}
 });
+
+describe("widget styling", () => {
+	test("bold items render bold", () => {
+		const cfg = normalizeConfig({ lines: [[{ ...text("a", "one"), bold: true }]], placement: "bottom" }, () => []).config;
+		const r = renderer(cfg, undefined);
+		const rows = withPaint(80, cx => r.panel(cx, { bar: "full", gap: false, autocomplete: false }, facts(), new Map()));
+		expect(rows[0]).toContain("\x1b[1m");
+	});
+});

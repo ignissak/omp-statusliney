@@ -1,15 +1,4 @@
-import { getSelectListTheme, getSettingsListTheme } from "@oh-my-pi/pi-coding-agent";
-import {
-	type Component,
-	Input,
-	matchesKey,
-	type SelectItem,
-	SelectList,
-	type SettingItem,
-	SettingsList,
-	truncateToWidth,
-} from "@oh-my-pi/pi-tui";
-import type { Theme } from "@oh-my-pi/pi-tui/theme";
+import { type Theme, truncate } from "../host";
 import {
 	BACKGROUND_CHOICES,
 	GIT_REFRESH_RANGE,
@@ -26,12 +15,21 @@ import { mirrorBuiltinLines, NAMED_PRESETS } from "../presets";
 import type { ConfigStore } from "../store";
 import { allWidgets, CATEGORY_NAMES, getWidget, WIDGET_COLOR_TOKENS } from "../widgets/registry";
 import type { OptionDef } from "../widgets/types";
+import {
+	type Control,
+	InputControl,
+	type Key,
+	type SelectItem,
+	SelectControl,
+	type SettingItem,
+	SettingsControl,
+} from "./controls";
 
 /** One screen of the settings stack. */
 export interface View {
 	readonly hint: string;
 	render(width: number): readonly string[];
-	handleInput(data: string): void;
+	handle(key: Key): void;
 }
 
 /** What views use to move through the stack and mutate the config. */
@@ -45,48 +43,16 @@ export interface Nav {
 
 const LIST_ROWS = 12;
 
-function isEscape(data: string): boolean {
-	return matchesKey(data, "escape");
+function isEscape(key: Key): boolean {
+	return key.id === "escape";
 }
 
-function isEnter(data: string): boolean {
-	return matchesKey(data, "enter") || data === "\n";
+function isEnter(key: Key): boolean {
+	return key.id === "enter";
 }
 
-/** Single-line text entry used as a SettingsList submenu. */
-class InputSubmenu implements Component {
-	readonly #input = new Input();
-
-	constructor(
-		readonly label: string,
-		value: string,
-		readonly done: (value?: string) => void,
-		readonly theme: Theme,
-	) {
-		this.#input.setValue(value);
-		this.#input.focused = true;
-	}
-
-	render(width: number): readonly string[] {
-		return [
-			this.theme.fg("muted", truncateToWidth(`${this.label} (enter saves, esc cancels)`, width)),
-			...this.#input.render(width),
-		];
-	}
-
-	handleInput(data: string): void {
-		if (isEscape(data)) this.done(undefined);
-		else if (isEnter(data)) this.done(this.#input.getValue());
-		else this.#input.handleInput(data);
-	}
-
-	invalidate(): void {
-		this.#input.invalidate();
-	}
-}
-
-function inputSubmenu(label: string, nav: Nav): SettingItem["submenu"] {
-	return (current, done) => new InputSubmenu(label, current, done, nav.theme);
+function inputSubmenu(label: string): SettingItem["submenu"] {
+	return (current, done): Control => new InputControl(current, done, label);
 }
 
 /** Parse an integer in range; undefined when invalid. */
@@ -107,17 +73,17 @@ abstract class CursorList implements View {
 
 	protected abstract rows(): string[];
 	protected abstract emptyText(): string;
-	protected abstract onKey(data: string): boolean;
+	protected abstract onKey(key: Key): boolean;
 
 	render(width: number): readonly string[] {
 		const rows = this.rows();
-		if (rows.length === 0) return [this.nav.theme.fg("muted", truncateToWidth(this.emptyText(), width))];
+		if (rows.length === 0) return [this.nav.theme.fg("muted", truncate(this.emptyText(), width))];
 		this.selected = Math.min(this.selected, rows.length - 1);
 		const start = Math.max(0, Math.min(this.selected - Math.floor(LIST_ROWS / 2), rows.length - LIST_ROWS));
 		return rows.slice(start, start + LIST_ROWS).map((row, offset) => {
 			const index = start + offset;
 			const prefix = index === this.selected ? this.nav.theme.fg("accent", "› ") : "  ";
-			return truncateToWidth(prefix + row, width);
+			return truncate(prefix + row, width);
 		});
 	}
 
@@ -131,16 +97,16 @@ abstract class CursorList implements View {
 		return false;
 	}
 
-	handleInput(data: string): void {
+	handle(key: Key): void {
 		const count = this.rows().length;
 		const previousArm = this.armed;
-		if (isEscape(data)) {
+		if (isEscape(key)) {
 			this.nav.pop();
 			return;
 		}
-		if (matchesKey(data, "up")) this.selected = Math.max(0, this.selected - 1);
-		else if (matchesKey(data, "down")) this.selected = Math.min(Math.max(0, count - 1), this.selected + 1);
-		else if (!this.onKey(data)) return;
+		if (key.id === "up") this.selected = Math.max(0, this.selected - 1);
+		else if (key.id === "down") this.selected = Math.min(Math.max(0, count - 1), this.selected + 1);
+		else if (!this.onKey(key)) return;
 		if (this.armed === previousArm) this.armed = undefined;
 	}
 }
@@ -168,27 +134,27 @@ export class LinesView extends CursorList {
 		});
 	}
 
-	protected onKey(data: string): boolean {
+	protected onKey(key: Key): boolean {
 		const { store } = this.nav;
 		const index = this.selected;
 		const count = store.saved().lines.length;
-		if (isEnter(data)) {
+		if (isEnter(key)) {
 			if (count > 0) this.nav.push(new LineEditorView(this.nav, index));
-		} else if (data === "a") {
+		} else if (key.id === "a") {
 			if (count >= MAX_LINES) return true;
 			store.update(c => {
 				c.lines.splice(index + 1, 0, []);
 				return c;
 			});
 			this.selected = index + 1;
-		} else if (data === "d") {
+		} else if (key.id === "d") {
 			if (count <= 1 || !this.confirm("d")) return true;
 			store.update(c => {
 				c.lines.splice(index, 1);
 				return c;
 			});
-		} else if (data === "[" || data === "]") {
-			const to = data === "[" ? index - 1 : index + 1;
+		} else if (key.id === "[" || key.id === "]") {
+			const to = key.id === "[" ? index - 1 : index + 1;
 			if (to < 0 || to >= count) return true;
 			store.update(c => {
 				moveItem(c.lines, index, to);
@@ -257,25 +223,25 @@ export class LineEditorView extends CursorList {
 		);
 	}
 
-	protected onKey(data: string): boolean {
+	protected onKey(key: Key): boolean {
 		const line = this.#line();
 		const index = this.selected;
 		const current = line[index];
-		if (isEnter(data)) {
+		if (isEnter(key)) {
 			if (current) this.nav.push(new WidgetEditorView(this.nav, this.lineIndex, current.id));
-		} else if (data === "a") {
+		} else if (key.id === "a") {
 			this.#pick(line.length === 0 ? 0 : index + 1);
-		} else if (data === "i") {
+		} else if (key.id === "i") {
 			this.#pick(index);
-		} else if (data === "d") {
+		} else if (key.id === "d") {
 			if (!current || !this.confirm("d")) return true;
 			this.#mutate(items => items.splice(index, 1));
-		} else if (data === "[" || data === "]") {
-			const to = data === "[" ? index - 1 : index + 1;
+		} else if (key.id === "[" || key.id === "]") {
+			const to = key.id === "[" ? index - 1 : index + 1;
 			if (to < 0 || to >= line.length) return true;
 			this.#mutate(items => moveItem(items, index, to));
 			this.selected = to;
-		} else if (data === "c") {
+		} else if (key.id === "c") {
 			if (!current) return true;
 			this.#mutate(items => items.splice(index + 1, 0, { ...structuredClone(current), id: crypto.randomUUID() }));
 			this.selected = index + 1;
@@ -286,25 +252,28 @@ export class LineEditorView extends CursorList {
 
 export class PickerView implements View {
 	readonly hint = "type to filter · ↑↓ select · enter add · esc back";
-	readonly #list: SelectList;
+	readonly #list: SelectControl;
 
-	constructor(nav: Nav, onPick: (type: string) => void) {
+	constructor(
+		readonly nav: Nav,
+		onPick: (type: string) => void,
+	) {
 		const items: SelectItem[] = allWidgets().map(def => ({
 			value: def.type,
 			label: `${CATEGORY_NAMES[def.category]} › ${def.name}`,
 			description: def.description,
 		}));
-		this.#list = new SelectList(items, LIST_ROWS, getSelectListTheme(), { search: "always" });
+		this.#list = new SelectControl(items, LIST_ROWS, { search: true });
 		this.#list.onSelect = item => onPick(item.value);
 		this.#list.onCancel = () => nav.pop();
 	}
 
 	render(width: number): readonly string[] {
-		return this.#list.render(width);
+		return this.#list.render(width, this.nav.theme);
 	}
 
-	handleInput(data: string): void {
-		this.#list.handleInput(data);
+	handle(key: Key): void {
+		this.#list.handle(key);
 	}
 }
 
@@ -323,7 +292,7 @@ function optionDisplay(def: OptionDef, value: OptionValue | undefined): string {
 
 export class WidgetEditorView implements View {
 	readonly hint = "↑↓ select · enter change · esc back";
-	readonly #list: SettingsList;
+	readonly #list: SettingsControl;
 
 	constructor(
 		readonly nav: Nav,
@@ -340,7 +309,7 @@ export class WidgetEditorView implements View {
 				label: "Label",
 				description: "Text shown before the widget; empty clears",
 				currentValue: item?.label ?? "",
-				submenu: inputSubmenu("Label", nav),
+				submenu: inputSubmenu("Label"),
 			},
 		];
 		for (const option of def?.options ?? []) {
@@ -351,18 +320,16 @@ export class WidgetEditorView implements View {
 			} else if (option.kind === "enum") {
 				entry.values = [...(option.default === "inherit" ? ["inherit"] : []), ...(option.values ?? [])];
 			} else {
-				entry.submenu = inputSubmenu(option.label, nav);
+				entry.submenu = inputSubmenu(option.label);
 				if (option.kind === "number") entry.description = `Integer ${option.min ?? ""}..${option.max ?? ""}`;
 			}
 			settingItems.push(entry);
 		}
-		const list = new SettingsList(
+		const list = new SettingsControl(
 			settingItems,
 			LIST_ROWS,
-			getSettingsListTheme(),
 			(id, value) => this.#apply(settingItems, id, value),
 			() => nav.pop(),
-			{ hint: "", typeToSearch: false },
 		);
 		this.#list = list;
 	}
@@ -420,17 +387,17 @@ export class WidgetEditorView implements View {
 		const item = this.#item();
 		const def = item ? getWidget(item.type) : undefined;
 		const title = def ? `${CATEGORY_NAMES[def.category]} › ${def.name}` : "Widget";
-		return [this.nav.theme.fg("accent", truncateToWidth(title, width)), ...this.#list.render(width)];
+		return [this.nav.theme.fg("accent", truncate(title, width)), ...this.#list.render(width, this.nav.theme)];
 	}
 
-	handleInput(data: string): void {
-		this.#list.handleInput(data);
+	handle(key: Key): void {
+		this.#list.handle(key);
 	}
 }
 
 export class AppearanceView implements View {
 	readonly hint = "↑↓ select · enter change · esc back";
-	readonly #list: SettingsList;
+	readonly #list: SettingsControl;
 
 	constructor(readonly nav: Nav) {
 		const config = nav.store.saved();
@@ -456,23 +423,21 @@ export class AppearanceView implements View {
 				label: "Refresh (ms)",
 				description: `Integer ${REFRESH_RANGE.min}..${REFRESH_RANGE.max}`,
 				currentValue: String(config.refreshMs),
-				submenu: inputSubmenu("Refresh (ms)", nav),
+				submenu: inputSubmenu("Refresh (ms)"),
 			},
 			{
 				id: "gitRefreshMs",
 				label: "Git refresh (ms)",
 				description: `Integer ${GIT_REFRESH_RANGE.min}..${GIT_REFRESH_RANGE.max}`,
 				currentValue: String(config.gitRefreshMs),
-				submenu: inputSubmenu("Git refresh (ms)", nav),
+				submenu: inputSubmenu("Git refresh (ms)"),
 			},
 		];
-		this.#list = new SettingsList(
+		this.#list = new SettingsControl(
 			items,
 			LIST_ROWS,
-			getSettingsListTheme(),
 			(id, value) => this.#apply(items, id, value),
 			() => nav.pop(),
-			{ hint: "", typeToSearch: false },
 		);
 	}
 
@@ -507,22 +472,22 @@ export class AppearanceView implements View {
 	}
 
 	render(width: number): readonly string[] {
-		return this.#list.render(width);
+		return this.#list.render(width, this.nav.theme);
 	}
 
-	handleInput(data: string): void {
-		this.#list.handleInput(data);
+	handle(key: Key): void {
+		this.#list.handle(key);
 	}
 }
 
 export class PresetsView implements View {
 	readonly hint = "↑↓ preview on the live bar · enter apply · esc cancel";
-	readonly #list: SelectList;
+	readonly #list: SelectControl;
 	readonly #lines = new Map<string, WidgetItem[][]>();
 
 	constructor(readonly nav: Nav) {
 		const items: SelectItem[] = NAMED_PRESETS.map(preset => ({ value: preset.id, label: preset.label }));
-		this.#list = new SelectList(items, LIST_ROWS, getSelectListTheme(), { search: "never" });
+		this.#list = new SelectControl(items, LIST_ROWS, { search: false });
 		this.#list.onSelectionChange = item => this.#preview(item.value);
 		this.#list.onSelect = item => {
 			const lines = this.#presetLines(item.value);
@@ -555,11 +520,11 @@ export class PresetsView implements View {
 	}
 
 	render(width: number): readonly string[] {
-		return this.#list.render(width);
+		return this.#list.render(width, this.nav.theme);
 	}
 
-	handleInput(data: string): void {
-		this.#list.handleInput(data);
+	handle(key: Key): void {
+		this.#list.handle(key);
 	}
 }
 
@@ -568,11 +533,11 @@ const RESET_CONFIRM = "Press Enter again to reset";
 
 export class MainView implements View {
 	readonly hint = "↑↓ select · enter open · esc close";
-	readonly #list: SelectList;
+	readonly #list: SelectControl;
 	#armed = false;
 
 	constructor(readonly nav: Nav) {
-		this.#list = new SelectList(this.#items(), LIST_ROWS, getSelectListTheme(), { search: "never" });
+		this.#list = new SelectControl(this.#items(), LIST_ROWS, { search: false });
 		this.#list.onSelectionChange = item => {
 			if (item.value !== "reset" && this.#armed) this.#setArmed(false);
 		};
@@ -625,10 +590,10 @@ export class MainView implements View {
 	}
 
 	render(width: number): readonly string[] {
-		return this.#list.render(width);
+		return this.#list.render(width, this.nav.theme);
 	}
 
-	handleInput(data: string): void {
-		this.#list.handleInput(data);
+	handle(key: Key): void {
+		this.#list.handle(key);
 	}
 }
