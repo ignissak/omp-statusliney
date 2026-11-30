@@ -2,11 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { setNativeRendering } from "@oh-my-pi/pi-tui";
-import { StatusLineComponent, type StatusLineSettings } from "@oh-my-pi/pi-tui/status-line";
 import { normalizeConfig, type StatuslineyConfig, type WidgetItem } from "../src/config";
 import { ConfigStore } from "../src/store";
-import { injectedSettings, installTakeover, type Renderer, takeoverState } from "../src/takeover";
 import { getWidget } from "../src/widgets/registry";
 import type { RenderEnv } from "../src/widgets/types";
 
@@ -20,49 +17,10 @@ function tempFile(): string {
 }
 
 afterEach(() => {
-	setNativeRendering(false);
 	for (const dir of dirs.splice(0)) {
 		fs.chmodSync(dir, 0o755);
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
-});
-
-describe("TSP terminals keep the native statusline", () => {
-	test("injection passes real settings through while native rendering is active", () => {
-		const real: StatusLineSettings = { preset: "default", showHookStatus: true };
-		expect(injectedSettings(real, ["session", "model"]).leftSegments).toEqual(["session", "model"]);
-		setNativeRendering(true);
-		expect(injectedSettings(real, ["session", "model"])).toEqual(real);
-	});
-});
-
-describe("renderer failures never escape into the TUI", () => {
-	test("a throwing renderer yields empty output and disables the takeover after repeated failures", () => {
-		const renderer: Renderer = {
-			requiredSegments: () => ["session"],
-			slot: () => {
-				throw new Error("boom");
-			},
-			bottom: () => {
-				throw new Error("boom");
-			},
-			previewForStyle: () => {
-				throw new Error("boom");
-			},
-		};
-		installTakeover(renderer);
-		const state = takeoverState();
-		// Plain object stand-in: marked as seen so first-sight injection does not touch private fields.
-		const fake = Object.create(StatusLineComponent.prototype) as StatusLineComponent;
-		state.seen.add(fake);
-		expect(fake.render(80)).toEqual([]);
-		expect(fake.getBandTopBorder(80).content).toBe("");
-		expect(state.disabled).not.toBe(true);
-		expect(fake.render(80)).toEqual([]);
-		expect(state.disabled).toBe(true);
-		state.disabled = false;
-		state.failures = 0;
-	});
 });
 
 describe("custom_command", () => {

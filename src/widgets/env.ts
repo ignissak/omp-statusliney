@@ -1,16 +1,13 @@
 import * as os from "node:os";
-import { getContextUsageLevel, getContextUsageThemeColor } from "@oh-my-pi/pi-tui/chrome/context-thresholds";
-import { thinkingLevelWord } from "@oh-my-pi/pi-tui/status-line";
-import type { Theme } from "@oh-my-pi/pi-tui/theme";
-import { thinkingLevelToken } from "@oh-my-pi/pi-tui/theme/theme-class";
-import { formatNumber, VERSION } from "@oh-my-pi/pi-utils";
+import { contextColor, contextLevel, thinkingWord } from "../helpers";
+import { formatNumber, type Theme, thinkingColor, VERSION } from "../host";
 import type { WidgetDef } from "./types";
 
-function bar(theme: Theme, percent: number, width: number, filledColor: Parameters<Theme["fg"]>[0]): string {
+function bar(theme: Theme, percent: number, width: number, filledColor: string): string {
 	const filled = Math.min(width, Math.max(0, Math.round((percent / 100) * width)));
 	return (
-		theme.fg(filledColor, theme.progress.filled.repeat(filled)) +
-		theme.fg("border", theme.progress.empty.repeat(width - filled))
+		theme.fg(filledColor, theme.symbols.symbol("progress.filled").repeat(filled)) +
+		theme.fg("border", theme.symbols.symbol("progress.empty").repeat(width - filled))
 	);
 }
 
@@ -28,15 +25,13 @@ export const CONTEXT_WIDGETS: readonly WidgetDef[] = [
 			{ key: "showPercent", label: "Show percent", kind: "bool", default: true },
 		],
 		render(item, env) {
-			const { contextWindow, contextPercent } = env.ctx;
-			if (contextWindow <= 0) return null;
+			const { window, percent } = env.facts.context;
+			if (window <= 0) return null;
 			const width = typeof item.options?.width === "number" ? item.options.width : 10;
-			const percent = contextPercent ?? 0;
-			const color = getContextUsageThemeColor(getContextUsageLevel(percent, contextWindow));
-			let out = `${env.theme.icon.context} ${bar(env.theme, percent, width, color)}`;
-			if (item.options?.showPercent !== false) {
-				out += ` ${contextPercent === null ? "?" : `${Math.round(contextPercent)}%`}`;
-			}
+			const used = percent ?? 0;
+			const color = contextColor(contextLevel(used, window));
+			let out = `${env.theme.symbols.icon("context")} ${bar(env.theme, used, width, color)}`;
+			if (item.options?.showPercent !== false) out += ` ${percent === null ? "?" : `${Math.round(percent)}%`}`;
 			return out;
 		},
 	},
@@ -48,10 +43,10 @@ export const CONTEXT_WIDGETS: readonly WidgetDef[] = [
 		kind: "content",
 		options: [],
 		render(_item, env) {
-			const { contextWindow, contextTokens } = env.ctx;
-			if (contextWindow <= 0) return null;
-			const left = formatNumber(Math.max(0, contextWindow - contextTokens));
-			return env.theme.fg("statusLineContext", `${env.theme.icon.context} ${left} left`);
+			const { window, tokens } = env.facts.context;
+			if (window <= 0) return null;
+			const left = formatNumber(Math.max(0, window - tokens));
+			return env.theme.fg("statusLineContext", `${env.theme.symbols.icon("context")} ${left} left`);
 		},
 	},
 	{
@@ -62,16 +57,16 @@ export const CONTEXT_WIDGETS: readonly WidgetDef[] = [
 		kind: "content",
 		options: [{ key: "window", label: "Window", kind: "enum", values: QUOTA_WINDOWS, default: "5h" }],
 		render(item, env) {
-			const usage = env.ctx.usage;
+			const quota = env.facts.quota;
 			const window = QUOTA_WINDOWS.find(value => value === item.options?.window) ?? "5h";
 			const entry =
 				window === "5h"
-					? usage?.fiveHour
+					? quota?.fiveHour
 					: window === "1d"
-						? usage?.daily
+						? quota?.daily
 						: window === "7d"
-							? usage?.sevenDay
-							: usage?.monthly;
+							? quota?.sevenDay
+							: quota?.monthly;
 			if (!entry) return null;
 			const color = entry.percent >= 80 ? "error" : entry.percent >= 50 ? "warning" : "muted";
 			return `${env.theme.fg("muted", window)} ${bar(env.theme, entry.percent, 8, color)} ${env.theme.fg(color, `${Math.round(entry.percent)}%`)}`;
@@ -88,15 +83,15 @@ export const ENV_WIDGETS: readonly WidgetDef[] = [
 		kind: "content",
 		options: [{ key: "showWord", label: "Show word", kind: "bool", default: true }],
 		render(item, env) {
-			const level = thinkingLevelWord(env.ctx.session);
+			const level = thinkingWord(env.facts);
 			if (level === undefined) return null;
-			const symbols: Record<string, string> = env.theme.thinking;
+			const symbol = (key: string) => env.theme.symbols.symbol(key);
 			let display: string;
-			if (level === "off") display = `${env.theme.status.disabled} off`;
-			else if (level === "auto") display = `${env.theme.thinking.autoPending} auto`;
-			else display = symbols[level] ?? level;
+			if (level === "off") display = `${symbol("status.disabled")} off`;
+			else if (level === "auto") display = `${symbol("thinking.autoPending")} auto`;
+			else display = symbol(`thinking.${level}`) || level;
 			if (item.options?.showWord === false) display = display.split(" ")[0] || display;
-			return env.theme.fg(thinkingLevelToken(level), display);
+			return env.theme.fg(thinkingColor(level), display);
 		},
 	},
 	{
@@ -107,7 +102,7 @@ export const ENV_WIDGETS: readonly WidgetDef[] = [
 		kind: "content",
 		options: [],
 		render(_item, env) {
-			const provider = env.ctx.session.state.model?.provider;
+			const provider = env.facts.model?.provider;
 			return provider ? env.theme.fg("muted", provider) : null;
 		},
 	},
