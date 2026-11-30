@@ -60,8 +60,14 @@ const OMP_ROLES: Record<PainterKey, { kind: "status" | "col"; role: string }> = 
 	panel: { kind: "col", role: "omp.status.panel" },
 };
 
-/** The plugin's own role for the above-editor rows. */
+/** The plugin's own roles for its rows above and below the composer. */
 export const ABOVE_ROLE = "statusliney.above";
+/**
+ * Below the composer the plugin draws through its own node rather than omp's panel: a painter
+ * registered after omp first painted its panel takes effect only when that panel repaints, which
+ * on box and band composers can be never.
+ */
+export const BELOW_ROLE = "statusliney.below";
 
 interface Originals {
 	getSettings: () => StatusLineSettings;
@@ -88,6 +94,8 @@ export interface TakeoverState {
 	notify?: (message: string) => void;
 	/** Status attachments of composer shapes the top painter was asked for, by shape id. */
 	attachments: Map<string, StatusAttachment>;
+	/** Where omp's panel last put the bar (gap row, completion menu), as its painter saw it. */
+	placement: Signal<PanelPlacement>;
 }
 
 const MAX_FAILURES = 3;
@@ -104,6 +112,7 @@ export function takeoverState(): TakeoverState {
 		disabled: signal(false),
 		failures: 0,
 		attachments: new Map(),
+		placement: signal<PanelPlacement>({ bar: "none", gap: false, autocomplete: false }),
 	};
 	return global[STATE_KEY];
 }
@@ -158,6 +167,8 @@ export function injectedSettings(real: StatusLineSettings, config: StatuslineyCo
 		leftSegments: [...effective.leftSegments, ...extra],
 		rightSegments: effective.rightSegments,
 		segmentOptions: options as StatusLineSegmentOptions, // per-segment records merged from typed sources
+		// The plugin draws extension statuses itself (`hookStatusRows`).
+		showHookStatus: false,
 	};
 }
 
@@ -176,10 +187,14 @@ function disable(reason: string): void {
 	state.notify?.(message);
 }
 
-/** Run a plugin paint; failures draw nothing, and omp's painter takes over once disabled. */
+/**
+ * Run a plugin paint; failures draw nothing, and omp's painter takes over once disabled. Painters
+ * never write reactive state, so the switch runs after the paint, and until then nothing draws.
+ */
 export function guardedPaint(original: Painter, paint: () => Block, node: UiNode, cx: PaintContext): Block {
 	const state = takeoverState();
 	if (state.disabled()) return original(node, cx);
+	if (state.failures >= MAX_FAILURES) return EMPTY_BLOCK;
 	try {
 		const block = paint();
 		state.failures = 0;
@@ -187,7 +202,7 @@ export function guardedPaint(original: Painter, paint: () => Block, node: UiNode
 	} catch (error) {
 		logger.debug("statusliney: render failed", { error: String(error) });
 		state.failures++;
-		if (state.failures >= MAX_FAILURES) disable(`rendering failed (${String(error)})`);
+		if (state.failures >= MAX_FAILURES) queueMicrotask(() => disable(`rendering failed (${String(error)})`));
 		return EMPTY_BLOCK;
 	}
 }
@@ -199,6 +214,19 @@ function publishSegs(segs: readonly UiNode[]): void {
 	const state = takeoverState();
 	if (state.segs.peek() === segs) return;
 	queueMicrotask(() => state.segs.set(segs));
+}
+
+/** Remember where omp's panel puts the bar, for the plugin's own rows below the composer. */
+function publishPlacement(placement: PanelPlacement): void {
+	const state = takeoverState();
+	const current = state.placement.peek();
+	if (
+		current.bar === placement.bar &&
+		current.gap === placement.gap &&
+		current.autocomplete === placement.autocomplete
+	)
+		return;
+	queueMicrotask(() => state.placement.set(placement));
 }
 
 function statusChildren(node: UiNode): readonly UiNode[] {
@@ -227,10 +255,11 @@ interface PanelLook {
 function takeoverPainter(key: PainterKey, paint: (renderer: FrameRenderer, node: UiNode, cx: PaintContext) => Block): Painter {
 	return (node, cx) => {
 		const state = takeoverState();
+		// Read first: the live status line is captured later (plain state), and its capture bumps `tick`.
+		state.tick();
 		const original = state.originals?.painters[key] ?? (() => EMPTY_BLOCK);
 		const renderer = state.renderer;
 		if (!renderer || !state.statusLine) return original(node, cx);
-		state.tick();
 		return guardedPaint(original, () => paint(renderer, node, cx), node, cx);
 	};
 }
@@ -266,21 +295,33 @@ function installPainters(): void {
 	defineRolePainter(
 		"col",
 		OMP_ROLES.panel.role,
-		takeoverPainter("panel", (renderer, node, cx) => {
+		takeoverPainter("panel", (_renderer, node) => {
 			const look = lookOf<PanelLook>(node);
-			if (!look) return EMPTY_BLOCK;
-			const segs = statusChildren(node);
-			publishSegs(segs);
-			return rows(renderer.panel(cx, look.placement, facts(), segsOf(segs)));
+			if (look) publishPlacement(look.placement);
+			publishSegs(statusChildren(node));
+			return EMPTY_BLOCK;
 		}),
 	);
-	defineRolePainter("col", ABOVE_ROLE, (node, cx) => {
-		const state = takeoverState();
-		const renderer = state.renderer;
-		if (!renderer || !state.statusLine || state.disabled() || nativeRendering()) return EMPTY_BLOCK;
-		state.tick();
-		return guardedPaint(() => EMPTY_BLOCK, () => rows(renderer.above(cx, facts(), segsOf(state.segs()))), node, cx);
-	});
+	const ownPainter =
+		(paint: (renderer: FrameRenderer, cx: PaintContext, segs: ReadonlyMap<string, UiNode>) => string[]): Painter =>
+		(node, cx) => {
+			const state = takeoverState();
+			// Read first: the live status line is captured later (plain state), and its capture bumps `tick`.
+			state.tick();
+			const renderer = state.renderer;
+			if (!renderer || !state.statusLine || state.disabled() || nativeRendering()) return EMPTY_BLOCK;
+			return guardedPaint(() => EMPTY_BLOCK, () => rows(paint(renderer, cx, segsOf(state.segs()))), node, cx);
+		};
+	defineRolePainter(
+		"col",
+		ABOVE_ROLE,
+		ownPainter((renderer, cx, segs) => renderer.above(cx, facts(), segs)),
+	);
+	defineRolePainter(
+		"col",
+		BELOW_ROLE,
+		ownPainter((renderer, cx, segs) => renderer.panel(cx, takeoverState().placement(), facts(), segs)),
+	);
 }
 
 /** omp's painter for `kind`/`role`, looked up through a probe node. */

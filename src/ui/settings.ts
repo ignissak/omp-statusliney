@@ -6,6 +6,7 @@ import {
 	EMPTY_BLOCK,
 	jsx,
 	type KeyEvent,
+	logger,
 	type PaintContext,
 	signal,
 	type Theme,
@@ -58,7 +59,14 @@ class SettingsPanel {
 		const top = `${box.topLeft}${box.horizontal}${title}${box.horizontal.repeat(Math.max(0, width - 3 - visibleWidth(title)))}${box.topRight}`;
 		const state = takeoverState();
 		const facts = state.statusLine?.facts();
-		const lines = facts ? this.renderer.previewLines(cx, inner, facts, segsOf(state.segs())) : [];
+		let lines: string[] = [];
+		try {
+			if (facts) lines = this.renderer.previewLines(cx, inner, facts, segsOf(state.segs()));
+		} catch (error) {
+			// An uncaught paint error escapes omp's frame loop and ends the process.
+			logger.debug("statusliney: settings preview failed", { error: String(error) });
+			lines = [theme.fg("error", `preview failed: ${errorText(error)}`)];
+		}
 		const body = (lines.length > 0 ? lines : [theme.fg("dim", "(nothing visible)")]).map(line => {
 			const fitted = truncate(line, inner);
 			const pad = " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
@@ -91,6 +99,8 @@ interface SettingsLook {
 	readonly panel: SettingsPanel;
 }
 
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 let painterInstalled = false;
 
 function installPainter(): void {
@@ -101,7 +111,12 @@ function installPainter(): void {
 		const look = "term" in props ? (props.term as SettingsLook | undefined) : undefined; // our own node carries this look
 		if (!look) return EMPTY_BLOCK;
 		takeoverState().tick();
-		return { rows: look.panel.render(cx) };
+		try {
+			return { rows: look.panel.render(cx) };
+		} catch (error) {
+			logger.debug("statusliney: settings panel failed", { error: String(error) });
+			return { rows: [truncate(cx.theme.fg("error", `statusliney settings failed: ${errorText(error)}`), cx.width)] };
+		}
 	});
 }
 

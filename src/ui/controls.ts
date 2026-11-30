@@ -16,11 +16,6 @@ export interface Control {
 	render(width: number, theme: Theme): string[];
 }
 
-/** Printable text a key types (space included); undefined for control keys. */
-function typed(key: Key): string | undefined {
-	return key.text && !key.id.includes("+") ? key.text : undefined;
-}
-
 /** The first visible row of a `rows`-high window that keeps `selected` in view. */
 function windowStart(selected: number, count: number, rows: number): number {
 	return Math.max(0, Math.min(selected - Math.floor(rows / 2), count - rows));
@@ -93,7 +88,8 @@ export class SelectControl implements Control {
 			if (item) this.onSelect?.(item);
 		} else if (this.options.search && key.id === "backspace") this.#setFilter(this.#filter.slice(0, -1));
 		else if (this.options.search) {
-			const text = typed(key);
+			// pi-tui sets `text` only for printable keys (Shift included), never for control chords.
+			const text = key.text;
 			if (text) this.#setFilter(this.#filter + text);
 		}
 	}
@@ -209,7 +205,7 @@ export class InputControl implements Control {
 		else if (key.id === "enter") this.done(this.#value);
 		else if (key.id === "backspace") this.#value = this.#value.slice(0, -1);
 		else {
-			const text = typed(key);
+			const text = key.text;
 			if (text) this.#value += text;
 		}
 	}
