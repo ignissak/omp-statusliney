@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "./host";
 import { normalizeConfig, type StatuslineyConfig, type WidgetItem } from "./config";
 
 const SAVE_DEBOUNCE_MS = 200;

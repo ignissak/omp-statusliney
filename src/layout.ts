@@ -1,4 +1,4 @@
-import { truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth } from "./host";
 
 export interface LayoutPart {
 	id: string;
@@ -157,7 +157,7 @@ class LineLayout {
 		if (!part || this.overflow() <= 0) return;
 		const current = visibleWidth(part.text);
 		const shrinkBy = Math.min(Math.max(0, current - MIN_ELASTIC_WIDTH), this.overflow());
-		if (shrinkBy > 0) this.replace(part, truncateToWidth(part.text, current - shrinkBy));
+		if (shrinkBy > 0) this.replace(part, truncate(part.text, current - shrinkBy));
 	}
 
 	shrinkPath(): void {
@@ -285,7 +285,7 @@ class LineLayout {
 				inGroup = true;
 			}
 		}
-		return this.width > 0 && visibleWidth(out) > this.width ? truncateToWidth(out, this.width) : out;
+		return this.width > 0 && visibleWidth(out) > this.width ? truncate(out, this.width) : out;
 	}
 }
 

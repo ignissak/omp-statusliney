@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { visibleWidth } from "@oh-my-pi/pi-tui";
+import { visibleWidth } from "../src/host";
 import { type LayoutPart, type LayoutStyle, layoutLine } from "../src/layout";
 
 const plain: LayoutStyle = { bg: "", fg: "", sep: "", sepLeft: "|", sepRight: "|" };

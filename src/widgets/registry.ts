@@ -1,4 +1,3 @@
-import type { ThemeColor } from "@oh-my-pi/pi-tui/theme";
 import { BUILTIN_WIDGETS } from "./builtin";
 import { CUSTOM_WIDGETS, LAYOUT_WIDGETS } from "./custom";
 import { CONTEXT_WIDGETS, ENV_WIDGETS } from "./env";
@@ -6,7 +5,7 @@ import { GIT_WIDGETS } from "./git";
 import { SESSION_WIDGETS } from "./session";
 import type { WidgetCategory, WidgetDef } from "./types";
 
-export const WIDGET_COLOR_TOKENS: readonly ThemeColor[] = [
+export const WIDGET_COLOR_TOKENS: readonly string[] = [
 	"accent",
 	"text",
 	"muted",

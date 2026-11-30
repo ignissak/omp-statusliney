@@ -1,8 +1,5 @@
 import * as path from "node:path";
-import type { StatusLineSeparatorStyle } from "@oh-my-pi/pi-tui/status-line";
-import { STATUS_LINE_SEPARATOR_VALUES } from "@oh-my-pi/pi-tui/status-line/schema";
-import type { ThemeColor } from "@oh-my-pi/pi-tui/theme";
-import { getAgentDir, isRecord } from "@oh-my-pi/pi-utils";
+import { getAgentDir, isRecord, STATUS_LINE_SEPARATOR_VALUES, type StatusLineSeparatorStyle } from "./host";
 import { getWidget, WIDGET_COLOR_TOKENS } from "./widgets/registry";
 
 export type Placement = "auto" | "top" | "bottom";
@@ -14,7 +11,7 @@ export type OptionValue = string | number | boolean;
 export interface WidgetItem {
 	id: string;
 	type: string;
-	color?: ThemeColor;
+	color?: string;
 	bold?: boolean;
 	label?: string;
 	options?: Record<string, OptionValue>;
