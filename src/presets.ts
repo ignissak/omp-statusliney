@@ -1,5 +1,6 @@
 import type { WidgetItem } from "./config";
-import { STATUS_LINE_PRESETS, type StatusLinePreset, type StatusLineSegmentId, statusLineHost } from "./host";
+import { STATUS_LINE_PRESETS, type StatusLinePreset, type StatusLineSegmentId } from "./host";
+import { realStatusLineSettings } from "./takeover";
 
 function items(types: readonly string[]): WidgetItem[] {
 	return types.map(type => ({ id: crypto.randomUUID(), type }));
@@ -26,7 +27,7 @@ export function builtinPresetLines(
 
 /** Lines matching the user's current built-in statusline settings. */
 export function mirrorBuiltinLines(): WidgetItem[][] {
-	const settings = statusLineHost.getSettings();
+	const settings = realStatusLineSettings();
 	const preset = settings.preset ?? "default";
 	const def = STATUS_LINE_PRESETS[preset];
 	if (preset === "custom") {
