@@ -8,8 +8,8 @@ beforeAll(installSegPainter);
 describe("segsOf", () => {
 	test("keys a bar's seg children by segment id", () => {
 		const bar = jsx("status", { role: "omp.status", children: [seg("git", "main")] }) as UiNode;
-		expect([...segsOf(bar).keys()]).toEqual(["git"]);
-		expect(segsOf(undefined).size).toBe(0);
+		expect([...segsOf(bar.children()).keys()]).toEqual(["git"]);
+		expect(segsOf([]).size).toBe(0);
 	});
 });
 

@@ -1,75 +1,93 @@
+/**
+ * The statusline takeover on omp 19. omp draws its status line through pi-tui
+ * role painters; the plugin replaces three of them (the composer's top
+ * chrome, the panel under the composer, the standalone bar) and adds its own
+ * for the above-editor rows, keeping omp's originals so it can hand the bar
+ * back. Three omp functions are wrapped:
+ *
+ * - `statusLineHost.getSettings`: the settings omp's status line computes its
+ *   facts for gain every built-in segment the plugin's layout shows, so their
+ *   data (git, clock, hostname, prompt cache, …) stays live;
+ * - `SessionStatusLine.prototype.setHookStatus`: records the live status line
+ *   (its facts, and `reloadSettings()` to re-read the injected settings);
+ * - `StartupCache.prototype.writeStatus`: the next launch's prepaint shows no
+ *   built-in segments.
+ *
+ * Everything is installed once per process; plugin reloads swap the renderer.
+ */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
-import { statusLineHost } from "@oh-my-pi/pi-coding-agent/modes/status-line-host";
+import type { StatuslineyConfig } from "./config";
+import type { ConfigSource, FrameRenderer, PanelPlacement } from "./frame";
+import { effectiveStatusSettings } from "./helpers";
 import {
-	type ComposerStyle,
-	isNativeRendering,
-	onNativeRenderingChange,
-	type TUI,
-	visibleWidth,
-} from "@oh-my-pi/pi-tui";
-import {
-	SEGMENTS,
-	type SegmentContext,
-	type SegmentView,
-	StatusLineComponent,
+	type Block,
+	cfgComposerShape,
+	createRoot,
+	defineRolePainter,
+	EMPTY_BLOCK,
+	effect,
+	getComposerCacheDbPath,
+	jsx,
+	logger,
+	nativeRendering,
+	type PaintContext,
+	type Painter,
+	painterFor,
+	SessionStatusLine,
+	type Signal,
+	StartupCache,
+	type StatusAttachment,
 	type StatusLineSegmentId,
+	type StatusLineSegmentOptions,
 	type StatusLineSettings,
-} from "@oh-my-pi/pi-tui/status-line";
-import { getComposerCacheDbPath, logger } from "@oh-my-pi/pi-utils";
+	settings,
+	signal,
+	statusLineHost,
+	type UiNode,
+	untrack,
+} from "./host";
+import { segsOf } from "./segs";
+import { isSegmentId, SEGMENT_OPTIONS } from "./widgets/builtin";
+import { GIT_EXTRA_TYPES } from "./widgets/git";
 
-export type SlotSurface = "band" | "box";
-export type ComposerStatusStyle = Pick<ComposerStyle, "statusAttachment" | "bottomBar" | "bottomBarGap">;
-export type SlotResult = { content: string; width: number; revision: number };
+type PainterKey = "top" | "bar" | "panel";
 
-/** What the patched component delegates to; swapped on every plugin (re)load. */
-export interface Renderer {
-	requiredSegments(): StatusLineSegmentId[];
-	slot(inst: StatusLineComponent, surface: SlotSurface, width: number): string;
-	bottom(inst: StatusLineComponent, width: number): string[];
-	previewForStyle(
-		inst: StatusLineComponent,
-		width: number,
-		style?: Pick<ComposerStyle, "statusAttachment" | "bottomBar">,
-	): string[];
-}
+/** omp's role for each replaced painter. */
+const OMP_ROLES: Record<PainterKey, { kind: "status" | "col"; role: string }> = {
+	top: { kind: "status", role: "omp.status.top" },
+	bar: { kind: "status", role: "omp.status" },
+	panel: { kind: "col", role: "omp.status.panel" },
+};
 
-type Proto = StatusLineComponent;
+/** The plugin's own role for the above-editor rows. */
+export const ABOVE_ROLE = "statusliney.above";
 
 interface Originals {
 	getSettings: () => StatusLineSettings;
-	updateSettings: Proto["updateSettings"];
-	setComposerStyle: Proto["setComposerStyle"];
-	setAutocompleteActiveProbe: Proto["setAutocompleteActiveProbe"];
-	getTopBorder: Proto["getTopBorder"];
-	getBandTopBorder: Proto["getBandTopBorder"];
-	getStandaloneTopBorder: Proto["getStandaloneTopBorder"];
-	renderBottomBar: Proto["renderBottomBar"];
-	getPreviewLines: Proto["getPreviewLines"];
-	render: Proto["render"];
-	describeSession: (ctx: SegmentContext) => SegmentView | null;
+	setHookStatus: SessionStatusLine["setHookStatus"];
+	writeStatus: StartupCache["writeStatus"];
+	painters: Record<PainterKey, Painter>;
 }
 
 export interface TakeoverState {
 	originals?: Originals;
-	renderer?: Renderer;
-	userSettings: WeakMap<Proto, StatusLineSettings>;
-	styles: WeakMap<Proto, ComposerStatusStyle>;
-	autocomplete: WeakMap<Proto, () => boolean>;
-	seen: WeakSet<Proto>;
-	slots: WeakMap<Proto, Record<SlotSurface, { content: string; revision: number }>>;
-	lastInstance?: Proto;
-	tui?: TUI;
-	capture: { active: boolean; ctx?: SegmentContext };
-	frameCtx?: { inst: Proto; ctx: SegmentContext | undefined };
-	/** Whether the last context capture found the live SegmentContext. */
-	captureOk?: boolean;
-	/** Consecutive failed frames (renderer threw or capture found nothing). */
+	renderer?: FrameRenderer;
+	config?: ConfigSource;
+	/** The live status line, recorded by its `setHookStatus`. */
+	statusLine?: SessionStatusLine;
+	/** omp's bar `seg` nodes, as its painters last saw them. */
+	segs: Signal<readonly UiNode[]>;
+	/** Bumped by the refresh ticker and async widget results: every plugin paint reads it. */
+	tick: Signal<number>;
+	/** Set after repeated failures: every seam hands back to omp. */
+	disabled: Signal<boolean>;
+	/** Consecutive failed paints. */
 	failures: number;
-	/** Set after repeated failures: every patch delegates to the built-in statusline. */
-	disabled?: boolean;
-	/** Shows a warning in the TUI; set by the plugin once a UI context exists. */
+	/** Shows a warning in the TUI; set once a UI context exists. */
 	notify?: (message: string) => void;
+	/** Status attachments of composer shapes the top painter was asked for, by shape id. */
+	attachments: Map<string, StatusAttachment>;
 }
 
 const MAX_FAILURES = 3;
@@ -81,257 +99,264 @@ type GlobalWithState = typeof globalThis & { [STATE_KEY]?: TakeoverState };
 export function takeoverState(): TakeoverState {
 	const global = globalThis as GlobalWithState;
 	global[STATE_KEY] ??= {
-		userSettings: new WeakMap(),
-		styles: new WeakMap(),
-		autocomplete: new WeakMap(),
-		seen: new WeakSet(),
-		slots: new WeakMap(),
-		capture: { active: false },
+		segs: signal<readonly UiNode[]>([]),
+		tick: signal(0),
+		disabled: signal(false),
 		failures: 0,
+		attachments: new Map(),
 	};
 	return global[STATE_KEY];
 }
 
-/** The user's real `statusLine.*` settings, bypassing the patch. */
+/** The user's real `statusLine.*` settings, bypassing the injection. */
 export function realStatusLineSettings(): StatusLineSettings {
 	return (takeoverState().originals?.getSettings ?? statusLineHost.getSettings)();
 }
 
-const PATCHED_METHODS = [
-	"updateSettings",
-	"setComposerStyle",
-	"setAutocompleteActiveProbe",
-	"getTopBorder",
-	"getBandTopBorder",
-	"getStandaloneTopBorder",
-	"renderBottomBar",
-	"getPreviewLines",
-	"describePreview",
-	"render",
-	"runningBackgroundJobCount",
-] as const;
+/** Built-in segments the layout shows, plus `git` for the git extras (they read omp's git facts). */
+export function requiredSegments(config: StatuslineyConfig): StatusLineSegmentId[] {
+	const required = new Set<StatusLineSegmentId>();
+	let needsGit = false;
+	for (const line of config.lines) {
+		for (const item of line) {
+			if (GIT_EXTRA_TYPES[item.type]) needsGit = true;
+			if (isSegmentId(item.type)) required.add(item.type);
+		}
+	}
+	if (needsGit) required.add("git");
+	return [...required];
+}
 
-/** Every member the takeover relies on exists in this omp build. */
-export function canTakeOver(): boolean {
-	const proto: Record<string, unknown> = StatusLineComponent.prototype as unknown as Record<string, unknown>; // prototype members are looked up by name
-	return (
-		PATCHED_METHODS.every(name => typeof proto[name] === "function") &&
-		typeof SEGMENTS.session?.describe === "function" &&
-		typeof statusLineHost.getSettings === "function"
-	);
+/** Per-item built-in segment options; the first item of a type wins. */
+function segmentOverrides(config: StatuslineyConfig): Record<string, Record<string, unknown>> {
+	const overrides: Record<string, Record<string, unknown>> = {};
+	for (const line of config.lines) {
+		for (const item of line) {
+			if (!item.options || !isSegmentId(item.type) || !SEGMENT_OPTIONS[item.type] || overrides[item.type]) continue;
+			overrides[item.type] = { ...item.options };
+		}
+	}
+	return overrides;
 }
 
 /**
- * Settings handed to the built-in component: an empty layout plus the segment
- * ids whose data sources must stay alive. Real settings pass through while a
- * native TSP surface renders (it describes the bar itself) or after the
- * takeover disabled itself.
+ * What omp's status line computes facts and draws segment nodes for: the
+ * user's bar plus every built-in segment the plugin's layout needs. The real
+ * settings pass through while a native terminal draws omp's bar or the
+ * takeover is disabled.
  */
-export function injectedSettings(settings: StatusLineSettings, required: StatusLineSegmentId[]): StatusLineSettings {
-	if (takeoverState().disabled || isNativeRendering()) return settings;
-	return { ...settings, preset: "custom", leftSegments: required, rightSegments: [], showHookStatus: false };
+export function injectedSettings(real: StatusLineSettings, config: StatuslineyConfig): StatusLineSettings {
+	if (takeoverState().disabled() || nativeRendering()) return real;
+	const effective = effectiveStatusSettings(real);
+	const shown = new Set<StatusLineSegmentId>([...effective.leftSegments, ...effective.rightSegments]);
+	const extra = requiredSegments(config).filter(id => !shown.has(id));
+	const options: Record<string, Record<string, unknown>> = { ...effective.segmentOptions };
+	for (const [id, overrides] of Object.entries(segmentOverrides(config))) options[id] = { ...options[id], ...overrides };
+	return {
+		...real,
+		preset: "custom",
+		leftSegments: [...effective.leftSegments, ...extra],
+		rightSegments: effective.rightSegments,
+		segmentOptions: options as StatusLineSegmentOptions, // per-segment records merged from typed sources
+	};
+}
+
+/** Re-read the injected settings into omp's live status line. */
+export function refreshInjection(): void {
+	takeoverState().statusLine?.reloadSettings();
 }
 
 function disable(reason: string): void {
 	const state = takeoverState();
-	if (state.disabled) return;
-	state.disabled = true;
+	if (state.disabled.peek()) return;
+	state.disabled.set(true);
 	const message = `statusliney: ${reason}; built-in statusline restored`;
 	logger.warn(message);
-	const inst = state.lastInstance;
-	if (inst && state.originals) {
-		try {
-			state.originals.updateSettings.call(inst, state.userSettings.get(inst) ?? realStatusLineSettings());
-		} catch (error) {
-			logger.debug("statusliney: restoring built-in settings failed", { error: String(error) });
-		}
-	}
+	refreshInjection();
 	state.notify?.(message);
-	state.tui?.requestRender();
 }
 
-function noteFailure(reason: string): void {
+/** Run a plugin paint; failures draw nothing, and omp's painter takes over once disabled. */
+export function guardedPaint(original: Painter, paint: () => Block, node: UiNode, cx: PaintContext): Block {
 	const state = takeoverState();
-	state.failures++;
-	if (state.failures >= MAX_FAILURES) disable(reason);
-}
-
-/** Run a renderer entry; failures yield `empty`, and the built-in takes over once disabled. */
-function guarded<T>(inst: Proto, builtin: () => T, empty: T, render: (renderer: Renderer) => T): T {
-	const state = takeoverState();
-	if (state.disabled || !state.renderer) return builtin();
-	firstSight(inst);
+	if (state.disabled()) return original(node, cx);
 	try {
-		const out = render(state.renderer);
-		if (state.captureOk !== false) state.failures = 0;
-		return out;
+		const block = paint();
+		state.failures = 0;
+		return block;
 	} catch (error) {
 		logger.debug("statusliney: render failed", { error: String(error) });
-		noteFailure(`rendering failed (${String(error)})`);
-		return empty;
+		state.failures++;
+		if (state.failures >= MAX_FAILURES) disable(`rendering failed (${String(error)})`);
+		return EMPTY_BLOCK;
 	}
 }
 
-function firstSight(inst: Proto): void {
+const rows = (lines: readonly string[]): Block => (lines.length > 0 ? { rows: lines } : EMPTY_BLOCK);
+
+/** Remember the bar's seg nodes for paints that do not receive them (outside the painter's own computation). */
+function publishSegs(segs: readonly UiNode[]): void {
 	const state = takeoverState();
-	state.lastInstance = inst;
-	if (state.seen.has(inst)) return;
-	state.seen.add(inst);
-	inst.updateSettings(state.userSettings.get(inst) ?? realStatusLineSettings());
+	if (state.segs.peek() === segs) return;
+	queueMicrotask(() => state.segs.set(segs));
 }
 
-function slotResult(inst: Proto, surface: SlotSurface, content: string): SlotResult {
-	const state = takeoverState();
-	let slots = state.slots.get(inst);
-	if (!slots) {
-		slots = { band: { content: "", revision: 0 }, box: { content: "", revision: 0 } };
-		state.slots.set(inst, slots);
-	}
-	const slot = slots[surface];
-	if (slot.content !== content) {
-		slot.content = content;
-		slot.revision++;
-	}
-	return { content, width: visibleWidth(content), revision: slot.revision };
+function statusChildren(node: UiNode): readonly UiNode[] {
+	return node.children().find(child => child.kind === "status")?.children() ?? [];
 }
 
-/** Patch the statusline once per process; later calls only swap the renderer. */
-export function installTakeover(renderer: Renderer): void {
+function lookOf<T>(node: UiNode): T | undefined {
+	const props = node.props();
+	return "term" in props ? (props.term as T) : undefined; // omp's status painters read their `term` look the same way
+}
+
+interface TopLook {
+	readonly attachment: StatusAttachment;
+	readonly segs: readonly UiNode[];
+}
+
+interface BarLook {
+	readonly segs?: readonly UiNode[];
+}
+
+interface PanelLook {
+	readonly placement: PanelPlacement;
+}
+
+/** A plugin paint over the live facts; omp's original while nothing is attached. */
+function takeoverPainter(key: PainterKey, paint: (renderer: FrameRenderer, node: UiNode, cx: PaintContext) => Block): Painter {
+	return (node, cx) => {
+		const state = takeoverState();
+		const original = state.originals?.painters[key] ?? (() => EMPTY_BLOCK);
+		const renderer = state.renderer;
+		if (!renderer || !state.statusLine) return original(node, cx);
+		state.tick();
+		return guardedPaint(original, () => paint(renderer, node, cx), node, cx);
+	};
+}
+
+function facts() {
+	const statusLine = takeoverState().statusLine;
+	if (!statusLine) throw new Error("no live status line");
+	return statusLine.facts();
+}
+
+function installPainters(): void {
+	defineRolePainter(
+		"status",
+		OMP_ROLES.top.role,
+		takeoverPainter("top", (renderer, node, cx) => {
+			const look = lookOf<TopLook>(node);
+			if (!look) return EMPTY_BLOCK;
+			takeoverState().attachments.set(cfgComposerShape.get(settings), look.attachment);
+			publishSegs(look.segs);
+			const row = renderer.top(cx, look.attachment, facts(), segsOf(look.segs));
+			return row ? { rows: [row] } : EMPTY_BLOCK;
+		}),
+	);
+	defineRolePainter(
+		"status",
+		OMP_ROLES.bar.role,
+		takeoverPainter("bar", (renderer, node, cx) => {
+			const segs = lookOf<BarLook>(node)?.segs ?? node.children();
+			const row = renderer.bar(cx, facts(), segsOf(segs));
+			return row ? { rows: [row] } : EMPTY_BLOCK;
+		}),
+	);
+	defineRolePainter(
+		"col",
+		OMP_ROLES.panel.role,
+		takeoverPainter("panel", (renderer, node, cx) => {
+			const look = lookOf<PanelLook>(node);
+			if (!look) return EMPTY_BLOCK;
+			const segs = statusChildren(node);
+			publishSegs(segs);
+			return rows(renderer.panel(cx, look.placement, facts(), segsOf(segs)));
+		}),
+	);
+	defineRolePainter("col", ABOVE_ROLE, (node, cx) => {
+		const state = takeoverState();
+		const renderer = state.renderer;
+		if (!renderer || !state.statusLine || state.disabled() || nativeRendering()) return EMPTY_BLOCK;
+		state.tick();
+		return guardedPaint(() => EMPTY_BLOCK, () => rows(renderer.above(cx, facts(), segsOf(state.segs()))), node, cx);
+	});
+}
+
+/** omp's painter for `kind`/`role`, looked up through a probe node. */
+function ompPainter(key: PainterKey): Painter | undefined {
+	const { kind, role } = OMP_ROLES[key];
+	return painterFor(jsx(kind, { role }) as UiNode); // jsx of a lowercase kind builds a UiNode
+}
+
+/** Every seam the takeover relies on exists in this omp build. */
+export function canTakeOver(): boolean {
+	const proto = SessionStatusLine?.prototype;
+	return (
+		typeof statusLineHost?.getSettings === "function" &&
+		typeof proto?.setHookStatus === "function" &&
+		typeof proto.reloadSettings === "function" &&
+		typeof StartupCache?.prototype?.writeStatus === "function" &&
+		(takeoverState().originals !== undefined || (["top", "bar", "panel"] as const).every(key => ompPainter(key)))
+	);
+}
+
+/** Install every seam once per process; later calls only swap the renderer and config. */
+export function installTakeover(renderer: FrameRenderer, config: ConfigSource): void {
 	const state = takeoverState();
 	state.renderer = renderer;
+	state.config = config;
 	if (state.originals) return;
-	const proto = StatusLineComponent.prototype;
-	const segment = SEGMENTS.session;
+	const top = ompPainter("top");
+	const bar = ompPainter("bar");
+	const panel = ompPainter("panel");
+	if (!top || !bar || !panel) throw new Error("omp's status painters are not registered");
 	const originals: Originals = {
 		getSettings: statusLineHost.getSettings,
-		updateSettings: proto.updateSettings,
-		setComposerStyle: proto.setComposerStyle,
-		setAutocompleteActiveProbe: proto.setAutocompleteActiveProbe,
-		getTopBorder: proto.getTopBorder,
-		getBandTopBorder: proto.getBandTopBorder,
-		getStandaloneTopBorder: proto.getStandaloneTopBorder,
-		renderBottomBar: proto.renderBottomBar,
-		getPreviewLines: proto.getPreviewLines,
-		render: proto.render,
-		describeSession: segment.describe,
+		setHookStatus: SessionStatusLine.prototype.setHookStatus,
+		writeStatus: StartupCache.prototype.writeStatus,
+		painters: { top, bar, panel },
 	};
 	state.originals = originals;
 
-	statusLineHost.getSettings = () => injectedSettings(originals.getSettings(), []);
-	onNativeRenderingChange(() => refreshInjection());
-
-	proto.updateSettings = function (this: Proto, settings: StatusLineSettings): void {
+	statusLineHost.getSettings = () => {
 		const s = takeoverState();
-		s.userSettings.set(this, settings);
-		originals.updateSettings.call(this, injectedSettings(settings, s.renderer?.requiredSegments() ?? ["session"]));
+		const real = (s.originals ?? originals).getSettings();
+		return s.config ? injectedSettings(real, s.config.get()) : real;
 	};
-	proto.setComposerStyle = function (this: Proto, style: ComposerStatusStyle): void {
-		takeoverState().styles.set(this, style);
-		originals.setComposerStyle.call(this, style);
+	SessionStatusLine.prototype.setHookStatus = function (this: SessionStatusLine, key, text) {
+		takeoverState().statusLine = this;
+		return (takeoverState().originals ?? originals).setHookStatus.call(this, key, text);
 	};
-	proto.setAutocompleteActiveProbe = function (this: Proto, probe: (() => boolean) | undefined): void {
+	StartupCache.prototype.writeStatus = function (this: StartupCache, cwd, status) {
 		const s = takeoverState();
-		if (probe) s.autocomplete.set(this, probe);
-		else s.autocomplete.delete(this);
-		originals.setAutocompleteActiveProbe.call(this, probe);
+		const write = (s.originals ?? originals).writeStatus;
+		if (s.disabled.peek() || !s.renderer) return write.call(this, cwd, status);
+		const blank: StatusLineSettings = {
+			...status.settings,
+			preset: "custom",
+			leftSegments: [],
+			rightSegments: [],
+			showHookStatus: false,
+		};
+		return write.call(this, cwd, { ...status, settings: blank });
 	};
-	segment.describe = (ctx: SegmentContext) => {
-		const s = takeoverState();
-		if (s.capture.active) s.capture.ctx = ctx;
-		return originals.describeSession(ctx);
-	};
-	proto.getBandTopBorder = function (this: Proto, width: number, previewTitle?: string): SlotResult {
-		const content = guarded(
-			this,
-			() => originals.getBandTopBorder.call(this, width, previewTitle).content,
-			"",
-			renderer => renderer.slot(this, "band", width),
-		);
-		return slotResult(this, "band", content);
-	};
-	proto.getTopBorder = function (this: Proto, width: number, previewTitle?: string): SlotResult {
-		const content = guarded(
-			this,
-			() => originals.getTopBorder.call(this, width, previewTitle).content,
-			"",
-			renderer => renderer.slot(this, "box", width),
-		);
-		return slotResult(this, "box", content);
-	};
-	proto.getStandaloneTopBorder = function (this: Proto, width: number, previewTitle?: string): SlotResult {
-		return guarded(
-			this,
-			() => originals.getStandaloneTopBorder.call(this, width, previewTitle),
-			{ content: "", width: 0, revision: 0 },
-			() => ({ content: "", width: 0, revision: 0 }),
-		);
-	};
-	proto.render = function (this: Proto, width: number): readonly string[] {
-		return guarded(
-			this,
-			() => originals.render.call(this, width),
-			[],
-			renderer => renderer.bottom(this, width),
-		);
-	};
-	proto.renderBottomBar = function (this: Proto, width: number, groups: "left" | "full", previewTitle?: string): string {
-		return guarded(
-			this,
-			() => originals.renderBottomBar.call(this, width, groups, previewTitle),
-			"",
-			renderer => renderer.bottom(this, width).find(line => line !== "") ?? "",
-		);
-	};
-	proto.getPreviewLines = function (
-		this: Proto,
-		width: number,
-		style?: Pick<ComposerStyle, "statusAttachment" | "bottomBar">,
-	): string[] {
-		return guarded(
-			this,
-			() => originals.getPreviewLines.call(this, width, style),
-			[],
-			renderer => renderer.previewForStyle(this, width, style),
-		);
-	};
-}
-
-/**
- * The live SegmentContext of `inst`, captured through `describePreview()`.
- * Cached for the current synchronous frame.
- */
-export function captureContext(inst: Proto): SegmentContext | undefined {
-	const state = takeoverState();
-	if (state.frameCtx?.inst === inst) return state.frameCtx.ctx;
-	state.capture.active = true;
-	state.capture.ctx = undefined;
-	try {
-		inst.describePreview();
-	} catch (error) {
-		logger.debug("statusliney: context capture failed", { error: String(error) });
-	} finally {
-		state.capture.active = false;
-	}
-	const ctx = state.capture.ctx;
-	state.capture.ctx = undefined;
-	state.captureOk = ctx !== undefined || isNativeRendering();
-	if (!state.captureOk) noteFailure("cannot read the live statusline context (unsupported omp internals)");
-	state.frameCtx = { inst, ctx };
-	queueMicrotask(() => {
-		state.frameCtx = undefined;
+	installPainters();
+	// A native terminal draws omp's own bar from the real settings; follow it when it flips.
+	createRoot(() => {
+		effect(() => {
+			nativeRendering();
+			untrack(refreshInjection);
+		});
 	});
-	return ctx;
 }
 
-/** Re-inject the required segments after the config changed. */
-export function refreshInjection(): void {
-	const state = takeoverState();
-	const inst = state.lastInstance;
-	if (!inst || !state.originals) return;
-	inst.updateSettings(state.userSettings.get(inst) ?? realStatusLineSettings());
+/** Record the live status line: `ctx.ui.setStatus` reaches its `setHookStatus`. */
+export function captureStatusLine(ui: { setStatus(key: string, text: string | undefined): void }): void {
+	ui.setStatus("statusliney", undefined);
 }
 
-/** Empty the cached startup statusline so the next launch prepaints no built-in segments. */
+/** Empty the cached startup prediction so the next launch prepaints no built-in segments. */
 export function scrubComposerCache(): void {
 	try {
 		const dbPath = getComposerCacheDbPath();
@@ -340,11 +365,11 @@ export function scrubComposerCache(): void {
 		try {
 			db.run("PRAGMA busy_timeout = 500");
 			db.run(`UPDATE entries SET value = json_set(value,
-				'$.statusLine.settings.preset', 'custom',
-				'$.statusLine.settings.leftSegments', json('[]'),
-				'$.statusLine.settings.rightSegments', json('[]'),
-				'$.statusLine.settings.showHookStatus', json('false'))
-				WHERE kind = 'status' AND json_valid(value) AND json_type(value, '$.statusLine.settings') = 'object'`);
+				'$.settings.preset', 'custom',
+				'$.settings.leftSegments', json('[]'),
+				'$.settings.rightSegments', json('[]'),
+				'$.settings.showHookStatus', json('false'))
+				WHERE kind = 'status' AND json_valid(value) AND json_type(value, '$.settings') = 'object'`);
 		} finally {
 			db.close();
 		}

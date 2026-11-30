@@ -6,10 +6,10 @@
  */
 import { createRoot, jsx, type PaintContext, type SegLook, type UiNode } from "./host";
 
-/** The `seg` children of omp's bar node by segment id; empty without a bar. */
-export function segsOf(bar: UiNode | undefined): Map<string, UiNode> {
+/** omp's bar `seg` nodes (the bar's children) by segment id. */
+export function segsOf(children: readonly UiNode[]): Map<string, UiNode> {
 	const segs = new Map<string, UiNode>();
-	for (const child of bar?.children() ?? []) {
+	for (const child of children) {
 		const key = child.key();
 		if (child.kind === "seg" && key !== undefined) segs.set(key, child);
 	}
