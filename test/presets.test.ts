@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { STATUS_LINE_PRESETS } from "@oh-my-pi/pi-tui/status-line";
+import { STATUS_LINE_PRESETS } from "../src/host";
 import { builtinPresetLines } from "../src/presets";
 
 const types = (lines: { type: string }[][]) => lines.map(line => line.map(item => item.type));

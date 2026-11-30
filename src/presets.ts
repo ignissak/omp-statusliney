@@ -1,11 +1,5 @@
-import {
-	getPreset,
-	STATUS_LINE_PRESETS,
-	type StatusLinePreset,
-	type StatusLineSegmentId,
-} from "@oh-my-pi/pi-tui/status-line";
 import type { WidgetItem } from "./config";
-import { realStatusLineSettings } from "./takeover";
+import { STATUS_LINE_PRESETS, type StatusLinePreset, type StatusLineSegmentId, statusLineHost } from "./host";
 
 function items(types: readonly string[]): WidgetItem[] {
 	return types.map(type => ({ id: crypto.randomUUID(), type }));
@@ -32,9 +26,9 @@ export function builtinPresetLines(
 
 /** Lines matching the user's current built-in statusline settings. */
 export function mirrorBuiltinLines(): WidgetItem[][] {
-	const settings = realStatusLineSettings();
+	const settings = statusLineHost.getSettings();
 	const preset = settings.preset ?? "default";
-	const def = getPreset(preset);
+	const def = STATUS_LINE_PRESETS[preset];
 	if (preset === "custom") {
 		return builtinPresetLines(settings.leftSegments ?? def.leftSegments, settings.rightSegments ?? def.rightSegments);
 	}
