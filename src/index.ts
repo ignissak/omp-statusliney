@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { defaultConfigPath } from "./config";
 import { createFrameRenderer, type FrameRenderer } from "./frame";
 import { shapeAttachment } from "./helpers";
-import { cfgComposerShape, jsx, logger, settings, VERSION } from "./host";
+import { cfgComposerShape, jsx, logger, nativeRendering, settings, VERSION } from "./host";
 import { mirrorBuiltinLines } from "./presets";
 import { ConfigStore } from "./store";
 import {
@@ -104,7 +104,8 @@ function setup(pi: ExtensionAPI): void {
 		}
 		// Only the binding that claims the bar touches the startup cache: subagent and print-mode
 		// bindings, and omp builds the takeover does not support, leave the user's prepaint alone.
-		if (!scrubbed) {
+		// A native terminal draws omp's own bar, so its prepaint keeps the built-in segments.
+		if (!scrubbed && !nativeRendering()) {
 			scrubbed = true;
 			scrubComposerCache();
 		}
