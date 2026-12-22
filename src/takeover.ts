@@ -369,10 +369,10 @@ export function installTakeover(renderer: FrameRenderer, config: ConfigSource): 
 		takeoverState().statusLine = this;
 		return (takeoverState().originals ?? originals).setHookStatus.call(this, key, text);
 	};
-	StartupCache.prototype.writeStatus = function (this: StartupCache, cwd, status) {
+	StartupCache.prototype.writeStatus = function (this: StartupCache, cwd, status, options) {
 		const s = takeoverState();
 		const write = (s.originals ?? originals).writeStatus;
-		if (s.disabled.peek() || !s.renderer) return write.call(this, cwd, status);
+		if (s.disabled.peek() || !s.renderer) return write.call(this, cwd, status, options);
 		const blank: StatusLineSettings = {
 			...status.settings,
 			preset: "custom",
@@ -380,7 +380,7 @@ export function installTakeover(renderer: FrameRenderer, config: ConfigSource): 
 			rightSegments: [],
 			showHookStatus: false,
 		};
-		return write.call(this, cwd, { ...status, settings: blank });
+		return write.call(this, cwd, { ...status, settings: blank }, options);
 	};
 	installPainters();
 	// A native terminal draws omp's own bar from the real settings; follow it when it flips.

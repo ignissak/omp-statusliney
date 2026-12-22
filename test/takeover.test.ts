@@ -113,21 +113,25 @@ describe("startup prepaint", () => {
 		if (!originals) throw new Error("takeover not installed");
 		const real = originals.writeStatus;
 		const written: unknown[] = [];
-		originals.writeStatus = function (_cwd, status) {
+		const options: unknown[] = [];
+		originals.writeStatus = function (_cwd, status, opts) {
 			written.push(status.settings);
+			options.push(opts);
 		};
 		try {
 			const cache: StartupCache = Object.create(StartupCache.prototype);
 			cache.writeStatus("/tmp", {
 				settings: { preset: "default", showHookStatus: true },
 				facts: { usingSubscription: false, autoCompact: true, context: { tokens: 0, window: 0, percent: null } },
-			});
+			}, { local: true });
 		} finally {
 			originals.writeStatus = real;
 		}
 		expect(written).toEqual([
 			{ preset: "custom", leftSegments: [], rightSegments: [], showHookStatus: false },
 		]);
+		// A project-scoped prediction stays out of the any-project row.
+		expect(options).toEqual([{ local: true }]);
 	});
 });
 
