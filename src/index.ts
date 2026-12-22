@@ -42,7 +42,6 @@ export default function statusliney(pi: ExtensionAPI): void {
 function setup(pi: ExtensionAPI): void {
 	const store = new ConfigStore(defaultConfigPath(), mirrorBuiltinLines);
 	store.load();
-	scrubComposerCache();
 
 	const data: PluginData = {
 		tools: {},
@@ -90,6 +89,7 @@ function setup(pi: ExtensionAPI): void {
 	});
 
 	let warnedUnsupported = false;
+	let scrubbed = false;
 	const attach = (ctx: ExtensionContext): void => {
 		if (ctx.agent?.kind === "sub") return;
 		data.sessionManager = ctx.sessionManager;
@@ -101,6 +101,12 @@ function setup(pi: ExtensionAPI): void {
 				notify(`statusliney: unsupported omp internals (${VERSION}); built-in statusline kept`);
 			}
 			return;
+		}
+		// Only the binding that claims the bar touches the startup cache: subagent and print-mode
+		// bindings, and omp builds the takeover does not support, leave the user's prepaint alone.
+		if (!scrubbed) {
+			scrubbed = true;
+			scrubComposerCache();
 		}
 		// Every factory binding builds a renderer; the main interactive session's attach claims the bar.
 		installTakeover(renderer, store);

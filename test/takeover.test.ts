@@ -19,13 +19,14 @@ import {
 } from "../src/host";
 import {
 	BELOW_ROLE,
+	exactRolePainter,
 	guardedPaint,
 	injectedSettings,
 	installTakeover,
 	requiredSegments,
 	takeoverState,
 } from "../src/takeover";
-import { facts, withPaint } from "./support";
+import { facts, seg, withPaint } from "./support";
 
 function config(types: string[]): StatuslineyConfig {
 	return normalizeConfig({ lines: [types.map(type => ({ id: type, type }))] }, () => []).config;
@@ -50,7 +51,7 @@ afterEach(() => {
 	setNativeRenderingForTest(false);
 	const state = takeoverState();
 	state.disabled.set(false);
-	state.failures = 0;
+	state.failures.clear();
 });
 
 describe("injected settings", () => {
@@ -90,19 +91,46 @@ describe("renderer failures never escape into the TUI", () => {
 		};
 		const state = takeoverState();
 		withPaint(10, cx => {
-			expect(guardedPaint(original, boom, node, cx).rows).toEqual([]);
-			expect(guardedPaint(original, boom, node, cx).rows).toEqual([]);
-			guardedPaint(original, boom, node, cx);
+			expect(guardedPaint("test", original, boom, node, cx).rows).toEqual([]);
+			expect(guardedPaint("test", original, boom, node, cx).rows).toEqual([]);
+			guardedPaint("test", original, boom, node, cx);
 			// Painters never write reactive state: the switch waits for the paint to end.
 			expect(state.disabled.peek()).toBe(false);
-			expect(guardedPaint(original, boom, node, cx)).toBe(EMPTY_BLOCK);
+			expect(guardedPaint("test", original, boom, node, cx)).toBe(EMPTY_BLOCK);
 		});
 		await Promise.resolve();
 		expect(state.disabled.peek()).toBe(true);
 		withPaint(10, cx => {
-			expect(guardedPaint(original, boom, node, cx)).toBe(ORIGINAL);
+			expect(guardedPaint("test", original, boom, node, cx)).toBe(ORIGINAL);
 		});
 		expect(calls).toBe(3);
+	});
+
+	test("a painter that keeps failing is caught even while another one paints fine", async () => {
+		const original: Painter = () => ORIGINAL;
+		const node = jsx("col", { role: "statusliney.test-guard" }) as UiNode;
+		const boom = () => {
+			throw new Error("boom");
+		};
+		const fine = () => ({ rows: ["ok"] });
+		withPaint(10, cx => {
+			for (let frame = 0; frame < 3; frame++) {
+				guardedPaint("failing", original, boom, node, cx);
+				guardedPaint("healthy", original, fine, node, cx);
+			}
+		});
+		await Promise.resolve();
+		expect(takeoverState().disabled.peek()).toBe(true);
+	});
+});
+
+describe("omp's painters", () => {
+	test("a role covered only by a prefix or kind painter is not omp's own", () => {
+		defineRolePainter("status", "statusliney.probe", () => ORIGINAL, { prefix: true });
+		expect(exactRolePainter("status", "statusliney.probe.missing")).toBeUndefined();
+		expect(exactRolePainter("status", "omp.status.top")?.(jsx("status", {}) as UiNode, undefined as never)).toBe(
+			ORIGINAL,
+		);
 	});
 });
 
@@ -146,6 +174,27 @@ describe("late capture", () => {
 		try {
 			state.tick.set(state.tick.peek() + 1);
 			expect(renderBlock(below, 40, { env }).rows.map(row => Bun.stripANSI(row))).toEqual(["HOOK"]);
+		} finally {
+			state.statusLine = undefined;
+		}
+	});
+
+	test("a panel without a bar keeps the seg nodes the composer's top chrome published", async () => {
+		const state = takeoverState();
+		const segs = [seg("model", "Opus")];
+		const top = jsx("status", { role: "omp.status.top", term: { attachment: "top-border", segs } }) as UiNode;
+		const panel = jsx("col", {
+			role: "omp.status.panel",
+			term: { placement: { bar: "none", gap: false, autocomplete: false } },
+		}) as UiNode;
+		state.statusLine = { facts: () => facts() } as unknown as SessionStatusLine; // painters read facts only
+		try {
+			withPaint(40, cx => {
+				cx.paint(top, 40);
+				cx.paint(panel, 40);
+			});
+			await Promise.resolve();
+			expect(state.segs.peek()).toBe(segs);
 		} finally {
 			state.statusLine = undefined;
 		}

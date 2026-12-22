@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { STATUS_LINE_PRESETS } from "../src/host";
-import { builtinPresetLines } from "../src/presets";
+import { builtinPresetLines, presetLinesFor } from "../src/presets";
 
 const types = (lines: { type: string }[][]) => lines.map(line => line.map(item => item.type));
 
@@ -26,6 +26,13 @@ describe("builtinPresetLines", () => {
 				"session_name",
 			],
 		]);
+	});
+
+	test("an unknown preset mirrors the default bar instead of failing", () => {
+		const { leftSegments, rightSegments } = STATUS_LINE_PRESETS.default;
+		// Settings files can carry a preset id this omp does not know.
+		const unknown = presetLinesFor({ preset: "retired" as never });
+		expect(types(unknown)).toEqual(types(builtinPresetLines(leftSegments, rightSegments)));
 	});
 
 	test("full preset moves subagents out of the left group", () => {
