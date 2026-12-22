@@ -161,6 +161,28 @@ describe("startup prepaint", () => {
 		// A project-scoped prediction stays out of the any-project row.
 		expect(options).toEqual([{ local: true }]);
 	});
+
+	test("a native terminal keeps omp's own predicted bar", () => {
+		setNativeRenderingForTest(true);
+		const originals = takeoverState().originals;
+		if (!originals) throw new Error("takeover not installed");
+		const real = originals.writeStatus;
+		const written: unknown[] = [];
+		originals.writeStatus = function (_cwd, status) {
+			written.push(status.settings);
+		};
+		try {
+			const cache: StartupCache = Object.create(StartupCache.prototype);
+			cache.writeStatus("/tmp", {
+				settings: { preset: "default", showHookStatus: true },
+				facts: { usingSubscription: false, autoCompact: true, context: { tokens: 0, window: 0, percent: null } },
+			});
+		} finally {
+			originals.writeStatus = real;
+		}
+		// Tern draws omp's bar itself, so its next prepaint must show that bar, not the plugin's blank one.
+		expect(written).toEqual([{ preset: "default", showHookStatus: true }]);
+	});
 });
 
 describe("late capture", () => {
