@@ -47,6 +47,7 @@ export {
 	type PaintContext,
 	type Painter,
 	painterFor,
+	rolePainterRegistrations,
 	staticEnvironment,
 } from "@oh-my-pi/pi-tui/term/paint";
 export { renderBlock } from "@oh-my-pi/pi-tui/term/render";

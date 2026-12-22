@@ -34,6 +34,7 @@ import {
 	type PaintContext,
 	type Painter,
 	painterFor,
+	rolePainterRegistrations,
 	SessionStatusLine,
 	type Signal,
 	StartupCache,
@@ -88,8 +89,8 @@ export interface TakeoverState {
 	tick: Signal<number>;
 	/** Set after repeated failures: every seam hands back to omp. */
 	disabled: Signal<boolean>;
-	/** Consecutive failed paints. */
-	failures: number;
+	/** Consecutive failed paints, per painter: one painter's success never hides another's failures. */
+	failures: Map<string, number>;
 	/** Shows a warning in the TUI; set once a UI context exists. */
 	notify?: (message: string) => void;
 	/** Status attachments of composer shapes the top painter was asked for, by shape id. */
@@ -110,7 +111,7 @@ export function takeoverState(): TakeoverState {
 		segs: signal<readonly UiNode[]>([]),
 		tick: signal(0),
 		disabled: signal(false),
-		failures: 0,
+		failures: new Map(),
 		attachments: new Map(),
 		placement: signal<PanelPlacement>({ bar: "none", gap: false, autocomplete: false }),
 	};
@@ -191,18 +192,25 @@ function disable(reason: string): void {
  * Run a plugin paint; failures draw nothing, and omp's painter takes over once disabled. Painters
  * never write reactive state, so the switch runs after the paint, and until then nothing draws.
  */
-export function guardedPaint(original: Painter, paint: () => Block, node: UiNode, cx: PaintContext): Block {
+export function guardedPaint(
+	key: string,
+	original: Painter,
+	paint: () => Block,
+	node: UiNode,
+	cx: PaintContext,
+): Block {
 	const state = takeoverState();
 	if (state.disabled()) return original(node, cx);
-	if (state.failures >= MAX_FAILURES) return EMPTY_BLOCK;
+	const failures = state.failures.get(key) ?? 0;
+	if (failures >= MAX_FAILURES) return EMPTY_BLOCK;
 	try {
 		const block = paint();
-		state.failures = 0;
+		if (failures > 0) state.failures.delete(key);
 		return block;
 	} catch (error) {
-		logger.debug("statusliney: render failed", { error: String(error) });
-		state.failures++;
-		if (state.failures >= MAX_FAILURES) queueMicrotask(() => disable(`rendering failed (${String(error)})`));
+		logger.debug("statusliney: render failed", { painter: key, error: String(error) });
+		state.failures.set(key, failures + 1);
+		if (failures + 1 >= MAX_FAILURES) queueMicrotask(() => disable(`rendering failed (${String(error)})`));
 		return EMPTY_BLOCK;
 	}
 }
@@ -227,10 +235,6 @@ function publishPlacement(placement: PanelPlacement): void {
 	)
 		return;
 	queueMicrotask(() => state.placement.set(placement));
-}
-
-function statusChildren(node: UiNode): readonly UiNode[] {
-	return node.children().find(child => child.kind === "status")?.children() ?? [];
 }
 
 function lookOf<T>(node: UiNode): T | undefined {
@@ -260,7 +264,7 @@ function takeoverPainter(key: PainterKey, paint: (renderer: FrameRenderer, node:
 		const original = state.originals?.painters[key] ?? (() => EMPTY_BLOCK);
 		const renderer = state.renderer;
 		if (!renderer || !state.statusLine) return original(node, cx);
-		return guardedPaint(original, () => paint(renderer, node, cx), node, cx);
+		return guardedPaint(key, original, () => paint(renderer, node, cx), node, cx);
 	};
 }
 
@@ -277,8 +281,8 @@ function installPainters(): void {
 		takeoverPainter("top", (renderer, node, cx) => {
 			const look = lookOf<TopLook>(node);
 			if (!look) return EMPTY_BLOCK;
-			takeoverState().attachments.set(cfgComposerShape.get(settings), look.attachment);
 			publishSegs(look.segs);
+			takeoverState().attachments.set(cfgComposerShape.get(settings), look.attachment);
 			const row = renderer.top(cx, look.attachment, facts(), segsOf(look.segs));
 			return row ? { rows: [row] } : EMPTY_BLOCK;
 		}),
@@ -298,36 +302,54 @@ function installPainters(): void {
 		takeoverPainter("panel", (_renderer, node) => {
 			const look = lookOf<PanelLook>(node);
 			if (look) publishPlacement(look.placement);
-			publishSegs(statusChildren(node));
+			// Without a bar of its own (the top chrome carries it) the panel has no segs: publishing
+			// that would erase the top chrome's.
+			const segs = node
+				.children()
+				.find(child => child.kind === "status")
+				?.children();
+			if (segs) publishSegs(segs);
 			return EMPTY_BLOCK;
 		}),
 	);
 	const ownPainter =
-		(paint: (renderer: FrameRenderer, cx: PaintContext, segs: ReadonlyMap<string, UiNode>) => string[]): Painter =>
+		(
+			key: string,
+			paint: (renderer: FrameRenderer, cx: PaintContext, segs: ReadonlyMap<string, UiNode>) => string[],
+		): Painter =>
 		(node, cx) => {
 			const state = takeoverState();
 			// Read first: the live status line is captured later (plain state), and its capture bumps `tick`.
 			state.tick();
 			const renderer = state.renderer;
 			if (!renderer || !state.statusLine || state.disabled() || nativeRendering()) return EMPTY_BLOCK;
-			return guardedPaint(() => EMPTY_BLOCK, () => rows(paint(renderer, cx, segsOf(state.segs()))), node, cx);
+			return guardedPaint(key, () => EMPTY_BLOCK, () => rows(paint(renderer, cx, segsOf(state.segs()))), node, cx);
 		};
 	defineRolePainter(
 		"col",
 		ABOVE_ROLE,
-		ownPainter((renderer, cx, segs) => renderer.above(cx, facts(), segs)),
+		ownPainter("above", (renderer, cx, segs) => renderer.above(cx, facts(), segs)),
 	);
 	defineRolePainter(
 		"col",
 		BELOW_ROLE,
-		ownPainter((renderer, cx, segs) => renderer.panel(cx, takeoverState().placement(), facts(), segs)),
+		ownPainter("below", (renderer, cx, segs) => renderer.panel(cx, takeoverState().placement(), facts(), segs)),
 	);
 }
 
-/** omp's painter for `kind`/`role`, looked up through a probe node. */
+/**
+ * The painter registered for exactly `kind`/`role`. `painterFor` falls back to a prefix role's or
+ * the kind's painter, which would pass for omp's own when omp has dropped or renamed the role.
+ */
+export function exactRolePainter(kind: string, role: string): Painter | undefined {
+	if (!rolePainterRegistrations().has(`${kind}|${role}`)) return undefined;
+	return painterFor(jsx(kind, { role }) as UiNode); // jsx of a lowercase kind builds a UiNode
+}
+
+/** omp's painter for one of the replaced roles. */
 function ompPainter(key: PainterKey): Painter | undefined {
 	const { kind, role } = OMP_ROLES[key];
-	return painterFor(jsx(kind, { role }) as UiNode); // jsx of a lowercase kind builds a UiNode
+	return exactRolePainter(kind, role);
 }
 
 /** Every seam the takeover relies on exists in this omp build. */

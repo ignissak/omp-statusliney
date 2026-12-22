@@ -1,5 +1,10 @@
 import type { WidgetItem } from "./config";
-import { STATUS_LINE_PRESETS, type StatusLinePreset, type StatusLineSegmentId } from "./host";
+import {
+	STATUS_LINE_PRESETS,
+	type StatusLinePreset,
+	type StatusLineSegmentId,
+	type StatusLineSettings,
+} from "./host";
 import { realStatusLineSettings } from "./takeover";
 
 function items(types: readonly string[]): WidgetItem[] {
@@ -27,8 +32,13 @@ export function builtinPresetLines(
 
 /** Lines matching the user's current built-in statusline settings. */
 export function mirrorBuiltinLines(): WidgetItem[][] {
-	const settings = realStatusLineSettings();
-	const preset = settings.preset ?? "default";
+	return presetLinesFor(realStatusLineSettings());
+}
+
+/** Lines matching built-in statusline `settings`; a preset this omp does not know reads as `default`. */
+export function presetLinesFor(settings: StatusLineSettings): WidgetItem[][] {
+	const preset =
+		settings.preset !== undefined && Object.hasOwn(STATUS_LINE_PRESETS, settings.preset) ? settings.preset : "default";
 	const def = STATUS_LINE_PRESETS[preset];
 	if (preset === "custom") {
 		return builtinPresetLines(settings.leftSegments ?? def.leftSegments, settings.rightSegments ?? def.rightSegments);
